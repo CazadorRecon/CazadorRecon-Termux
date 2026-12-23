@@ -7,3 +7,4 @@ results/
 .pytest_cache/
 proxies.txt
 .env
+bin/

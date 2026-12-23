@@ -77,7 +77,7 @@ class TestCLI(BaseCase):
         self.assertNotIn("Traceback", p.stderr)
 
     def test_menu_then_exit(self):
-        p = run_cli(stdin="99\n9\n")
+        p = run_cli(stdin="99\n10\n")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("Opcion no valida", p.stdout)
         self.assertIn("Holehe", p.stdout)
@@ -161,7 +161,7 @@ class TestPhone(BaseCase):
                 marker.unlink()
 
     def test_menu_option_phone(self):
-        with mock.patch("builtins.input", side_effect=["8", "+12025550123", "9"]):
+        with mock.patch("builtins.input", side_effect=["8", "+12025550123", "10"]):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         self.assertIn("Washington", out)
@@ -643,7 +643,7 @@ class TestStdlibOnlyTopLevel(unittest.TestCase):
                            env=dict(os.environ, CAZADOR_RESULTS_DIR=tmp),
                            capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("Opcion (1-9)", p.stdout)
+        self.assertIn("Opcion (1-10)", p.stdout)
         self.assertNotIn("Traceback", p.stderr)
 
 
@@ -723,6 +723,269 @@ class TestProjectVenvFallback(BaseCase):
              mock.patch.object(cz.sys, "path", list(sys.path)):
             cz.add_project_venv_to_path()
             self.assertIn(str(sp), cz.sys.path)
+
+
+def _make_pi_archive(content=b"#!/bin/sh\necho fake\n", member="phoneinfoga"):
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        info = tarfile.TarInfo(member)
+        info.size = len(content)
+        info.mode = 0o755
+        tar.addfile(info, io.BytesIO(content))
+        lic = b"license"
+        li = tarfile.TarInfo("LICENSE")
+        li.size = len(lic)
+        tar.addfile(li, io.BytesIO(lic))
+    return buf.getvalue()
+
+
+class TestPhoneInfogaLookup(BaseCase):
+    def test_find_tool_finds_local_bin(self):
+        bindir = Path(self._tmp.name) / "bin"
+        bindir.mkdir()
+        exe = bindir / "phoneinfoga"
+        exe.write_text("#!/bin/sh\n", encoding="utf-8")
+        exe.chmod(0o755)
+        with mock.patch.object(cz, "LOCAL_BIN_DIR", bindir), \
+             mock.patch.object(cz, "PROJECT_VENV", Path(self._tmp.name) / "novenv"), \
+             mock.patch.object(cz.shutil, "which", return_value=None), \
+             mock.patch.object(cz.sys, "executable", "/usr/bin/python3"):
+            self.assertEqual(cz.find_tool("phoneinfoga"), str(exe))
+
+
+class TestPhoneInfogaAssets(unittest.TestCase):
+    def test_asset_names(self):
+        cases = {
+            ("Linux", "x86_64"): "phoneinfoga_Linux_x86_64.tar.gz",
+            ("Linux", "aarch64"): "phoneinfoga_Linux_arm64.tar.gz",
+            ("Linux", "armv7l"): "phoneinfoga_Linux_armv7.tar.gz",
+            ("Linux", "armv6l"): "phoneinfoga_Linux_armv6.tar.gz",
+            ("Linux", "i686"): "phoneinfoga_Linux_i386.tar.gz",
+            ("Darwin", "arm64"): "phoneinfoga_Darwin_arm64.tar.gz",
+            ("Darwin", "x86_64"): "phoneinfoga_Darwin_x86_64.tar.gz",
+            ("Windows", "AMD64"): "phoneinfoga_Windows_x86_64.tar.gz",
+        }
+        for (system, machine), expected in cases.items():
+            with self.subTest(system=system, machine=machine):
+                self.assertEqual(cz.phoneinfoga_asset_name(system, machine), expected)
+
+    def test_unsupported(self):
+        self.assertIsNone(cz.phoneinfoga_asset_name("Linux", "mips64"))
+        self.assertIsNone(cz.phoneinfoga_asset_name("FreeBSD", "amd64"))
+        self.assertIsNone(cz.phoneinfoga_asset_name("Darwin", "armv7l"))
+
+
+class TestPhoneInfogaInstall(BaseCase):
+    def setUp(self):
+        super().setUp()
+        self.bindir = Path(self._tmp.name) / "bin"
+        self._bp = mock.patch.object(cz, "LOCAL_BIN_DIR", self.bindir)
+        self._bp.start()
+        self.archive = _make_pi_archive()
+        import hashlib
+        digest = hashlib.sha256(self.archive).hexdigest()
+        self.checksums = f"{digest}  phoneinfoga_Linux_x86_64.tar.gz\n{'0' * 64}  other.tar.gz\n"
+
+    def tearDown(self):
+        self._bp.stop()
+        super().tearDown()
+
+    def _download(self, checksums=None):
+        checks = self.checksums if checksums is None else checksums
+
+        def dl(url, *a, **k):
+            if url.endswith("checksums.txt"):
+                return checks.encode()
+            return self.archive
+        return dl
+
+    def test_install_success(self):
+        with mock.patch.object(cz, "phoneinfoga_asset_name", return_value="phoneinfoga_Linux_x86_64.tar.gz"), \
+             mock.patch.object(cz, "_download_bytes", side_effect=self._download()), \
+             mock.patch.object(cz, "_binary_runs", return_value=True):
+            path, out = self.capture(cz.install_phoneinfoga)
+        self.assertEqual(path, str(self.bindir / "phoneinfoga"))
+        dest = self.bindir / "phoneinfoga"
+        self.assertTrue(dest.is_file())
+        self.assertTrue(os.access(dest, os.X_OK))
+        self.assertIn(b"fake", dest.read_bytes())
+        self.assertFalse((self.bindir / "LICENSE").exists())
+        self.assertIn("SHA256 verificado", out)
+
+    def test_checksum_mismatch(self):
+        bad = f"{'a' * 64}  phoneinfoga_Linux_x86_64.tar.gz\n"
+        with mock.patch.object(cz, "phoneinfoga_asset_name", return_value="phoneinfoga_Linux_x86_64.tar.gz"), \
+             mock.patch.object(cz, "_download_bytes", side_effect=self._download(bad)), \
+             mock.patch.object(cz, "_binary_runs", return_value=True):
+            path, out = self.capture(cz.install_phoneinfoga)
+        self.assertIsNone(path)
+        self.assertFalse((self.bindir / "phoneinfoga").exists())
+        self.assertIn("no coincide", out)
+        self.assertNotIn("[OK]", out)
+
+    def test_missing_checksum_entry(self):
+        with mock.patch.object(cz, "phoneinfoga_asset_name", return_value="phoneinfoga_Linux_x86_64.tar.gz"), \
+             mock.patch.object(cz, "_download_bytes", side_effect=self._download("nada\n")):
+            path, out = self.capture(cz.install_phoneinfoga)
+        self.assertIsNone(path)
+        self.assertFalse((self.bindir / "phoneinfoga").exists())
+
+    def test_network_failure(self):
+        with mock.patch.object(cz, "phoneinfoga_asset_name", return_value="phoneinfoga_Linux_x86_64.tar.gz"), \
+             mock.patch.object(cz, "_download_bytes", side_effect=OSError("sin red")):
+            path, out = self.capture(cz.ensure_tool, "phoneinfoga")
+        self.assertIsNone(path)
+        self.assertIn("Error de descarga", out)
+        self.assertIn("No se pudo instalar 'phoneinfoga'", out)
+        self.assertNotIn("[OK]", out)
+
+    def test_unsupported_arch(self):
+        with mock.patch.object(cz, "phoneinfoga_asset_name", return_value=None), \
+             mock.patch.object(cz, "_download_bytes") as dl:
+            path, out = self.capture(cz.install_phoneinfoga)
+        self.assertIsNone(path)
+        dl.assert_not_called()
+        self.assertIn("No hay binario", out)
+
+    def test_binary_does_not_run_on_termux(self):
+        with mock.patch.object(cz, "phoneinfoga_asset_name", return_value="phoneinfoga_Linux_arm64.tar.gz"), \
+             mock.patch.object(cz, "_download_bytes", side_effect=self._download(
+                 self.checksums.replace("phoneinfoga_Linux_x86_64", "phoneinfoga_Linux_arm64"))), \
+             mock.patch.object(cz, "_binary_runs", return_value=False), \
+             mock.patch.object(cz, "is_termux", return_value=True):
+            path, out = self.capture(cz.install_phoneinfoga)
+        self.assertIsNone(path)
+        self.assertFalse((self.bindir / "phoneinfoga").exists())
+        self.assertIn("Termux", out)
+        self.assertIn("go install", out)
+
+    def test_ensure_tool_installs_and_reports_ok(self):
+        state = {"installed": False}
+
+        def fake_find(name):
+            return str(self.bindir / "phoneinfoga") if state["installed"] else None
+
+        def fake_install():
+            state["installed"] = True
+            return str(self.bindir / "phoneinfoga")
+
+        with mock.patch.object(cz, "find_tool", side_effect=fake_find), \
+             mock.patch.object(cz, "install_phoneinfoga", side_effect=fake_install):
+            path, out = self.capture(cz.ensure_tool, "phoneinfoga")
+        self.assertEqual(path, str(self.bindir / "phoneinfoga"))
+        self.assertIn("Instalando dependencias para 'phoneinfoga'", out)
+        self.assertIn("[OK] 'phoneinfoga' instalado correctamente.", out)
+
+    def test_no_auto_install(self):
+        with mock.patch.object(cz, "AUTO_INSTALL", False), \
+             mock.patch.object(cz, "find_tool", return_value=None), \
+             mock.patch.object(cz, "install_phoneinfoga") as inst:
+            path, out = self.capture(cz.ensure_tool, "phoneinfoga")
+        self.assertIsNone(path)
+        inst.assert_not_called()
+        self.assertIn("--no-auto-install", out)
+        self.assertIn("releases", out)
+
+    def test_extract_rejects_path_traversal_and_missing(self):
+        evil = _make_pi_archive(member="../../phoneinfoga")
+        with self.assertRaises(ValueError):
+            cz._extract_phoneinfoga(evil, self.bindir / "phoneinfoga")
+        with self.assertRaises(ValueError):
+            cz._extract_phoneinfoga(_make_pi_archive(member="otro"), self.bindir / "phoneinfoga")
+        nested = _make_pi_archive(member="dir/phoneinfoga")
+        cz._extract_phoneinfoga(nested, self.bindir / "phoneinfoga")
+        self.assertTrue((self.bindir / "phoneinfoga").is_file())
+        self.assertFalse((Path(self._tmp.name).parent / "phoneinfoga").exists())
+
+
+class TestRunPhoneInfoga(BaseCase):
+    def test_normalize(self):
+        self.assertEqual(cz.normalize_phone_arg("+1 (202) 555-0123"), "+12025550123")
+        self.assertEqual(cz.normalize_phone_arg("2025550123"), "2025550123")
+        for bad in ["", "   ", "--help", "-n", "'; echo PWNED; #'", "abc", "+12", "1" * 16, "+1 202 555 0123; ls"]:
+            with self.subTest(bad=bad):
+                self.assertIsNone(cz.normalize_phone_arg(bad))
+
+    def test_rejects_bad_input_without_running(self):
+        for bad in ["--help", "'; rm -rf /; #'", "abc"]:
+            with self.subTest(bad=bad), \
+                 mock.patch.object(cz, "ensure_tool") as ens, \
+                 mock.patch.object(cz.subprocess, "run") as run:
+                ok, out = self.capture(cz.run_phoneinfoga, bad)
+                self.assertFalse(ok)
+                ens.assert_not_called()
+                run.assert_not_called()
+                self.assertIn("Numero no valido", out)
+
+    def test_success_saves_output(self):
+        completed = subprocess.CompletedProcess([], 0, stdout="Results for local\nCountry: US\n", stderr="")
+        with mock.patch.object(cz, "ensure_tool", return_value="/x/bin/phoneinfoga"), \
+             mock.patch.object(cz.subprocess, "run", return_value=completed) as run:
+            ok, out = self.capture(cz.run_phoneinfoga, "+1 202 555 0123")
+        self.assertTrue(ok)
+        self.assertIn("[OK]", out)
+        self.assertEqual(run.call_args.args[0], ["/x/bin/phoneinfoga", "scan", "-n", "+12025550123"])
+        self.assertFalse(run.call_args.kwargs.get("shell", False))
+        saved = list((self.results / "phoneinfoga").glob("*.txt"))
+        self.assertEqual(len(saved), 1)
+        self.assertTrue(saved[0].name.startswith("+12025550123_"))
+        self.assertIn("Country: US", saved[0].read_text(encoding="utf-8"))
+
+    def test_failure_honest(self):
+        completed = subprocess.CompletedProcess([], 1, stdout="", stderr="given phone number is not valid\n")
+        with mock.patch.object(cz, "ensure_tool", return_value="/x/bin/phoneinfoga"), \
+             mock.patch.object(cz.subprocess, "run", return_value=completed):
+            ok, out = self.capture(cz.run_phoneinfoga, "+12025550123")
+        self.assertFalse(ok)
+        self.assertNotIn("[OK]", out)
+        self.assertIn("error", out)
+        self.assertFalse((self.results / "phoneinfoga").exists())
+
+    def test_tool_unavailable(self):
+        with mock.patch.object(cz, "ensure_tool", return_value=None), \
+             mock.patch.object(cz.subprocess, "run") as run:
+            ok, out = self.capture(cz.run_phoneinfoga, "+12025550123")
+        self.assertFalse(ok)
+        run.assert_not_called()
+
+    def test_cli_flag(self):
+        p = run_cli("--help")
+        self.assertIn("--phoneinfoga", p.stdout)
+        with mock.patch.object(cz, "run_phoneinfoga", return_value=True) as rp:
+            self.assertEqual(cz.main(["--phoneinfoga", "+12025550123"]), 0)
+            rp.assert_called_once_with("+12025550123")
+        with mock.patch.object(cz, "run_phoneinfoga", return_value=False):
+            self.assertEqual(cz.main(["--phoneinfoga", "abc"]), 1)
+
+    def test_cli_flag_invalid_number(self):
+        p = run_cli("--phoneinfoga=--version")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("Numero no valido", p.stdout)
+
+
+class TestMenuNumbering(BaseCase):
+    def test_menu_has_phoneinfoga_and_exit_10(self):
+        labels = dict(cz.MENU_OPTIONS)
+        self.assertEqual(labels["8"], "Info de Telefono")
+        self.assertEqual(labels["9"], "PhoneInfoga")
+        self.assertEqual(labels["10"], "Salir")
+
+    def test_option_9_runs_phoneinfoga(self):
+        with mock.patch.object(cz, "run_phoneinfoga") as rp, \
+             mock.patch("builtins.input", side_effect=["9", "+12025550123", "10"]):
+            code, out = self.capture(cz.main, [])
+        self.assertEqual(code, 0)
+        rp.assert_called_once_with()
+        self.assertIn("10. Salir", out)
+
+    def test_old_exit_9_is_not_exit(self):
+        with mock.patch.object(cz, "run_phoneinfoga"), \
+             mock.patch("builtins.input", side_effect=["9", "+12025550123", "99", "10"]):
+            code, out = self.capture(cz.main, [])
+        self.assertEqual(code, 0)
+        self.assertIn("1 al 10", out)
 
 
 if __name__ == "__main__":

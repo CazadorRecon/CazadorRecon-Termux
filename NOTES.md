@@ -48,6 +48,21 @@ Agregada despues de que el usuario probo la version anterior y noto que habia qu
 - **`--no-auto-install`:** desactiva la instalacion automatica y solo muestra las instrucciones manuales.
 - Se mantienen las garantias anteriores: sin `shell=True`, sin inyeccion de comandos, salida limpia con EOF/Ctrl-C, `[OK]` solo con codigo 0, resultados en `results/...` y el manejo especial de holehe (sin `-C`).
 
+## PhoneInfoga (actualizacion posterior)
+
+Pedido del usuario: "Puedes agregar phoneinfoga".
+
+- **Version verificada:** PhoneInfoga v2.11.0 (ultima release en GitHub, publicada el 2024-02-21). Es un binario de Go; las instrucciones antiguas del README (`pip install -r requirements.txt`) eran de la v1 y se eliminaron.
+- **Assets:** `phoneinfoga_<OS>_<arch>.tar.gz` con OS = Linux, Darwin, Windows y arch = x86_64, arm64, armv7, armv6, i386 (Darwin solo x86_64 y arm64), mas `phoneinfoga_checksums.txt` (SHA256).
+- **Menu:** PhoneInfoga es la opcion 9 y Salir pasa a 10. Nuevo flag `--phoneinfoga NUMERO`.
+- **Busqueda:** `find_tool` tambien revisa `bin/` junto al script (`bin/` agregado a `.gitignore`).
+- **Auto-instalacion (`install_phoneinfoga`):** usa solo la biblioteca estandar (`urllib.request`, `tarfile`, `platform`, `hashlib`). Elige el asset segun `platform.system()` y `platform.machine()`, descarga el `.tar.gz` y el archivo de checksums, verifica SHA256, extrae solo el archivo `phoneinfoga` (se ignoran rutas y `..`) a `bin/phoneinfoga` con permisos 0o755 y comprueba que `phoneinfoga version` funcione. Respeta `--no-auto-install`. Arquitectura no soportada, fallo de red, checksum incorrecto o binario que no ejecuta: mensaje claro con instrucciones manuales, sin `[OK]`.
+- **Ejecucion (`run_phoneinfoga`):** valida el numero (`normalize_phone_arg`): rechaza valores que empiezan con `-`, caracteres raros o de shell, y longitudes fuera de 5-15 digitos; normaliza a `+` y digitos. Ejecuta `[binario, "scan", "-n", numero]` sin shell, muestra la salida y, solo si el codigo es 0, la guarda en `results/phoneinfoga/<numero>_<fecha>.txt` y muestra `[OK]`.
+- **Binario:** el de Linux x86_64 es `statically linked` (`file`), `ldd` dice "not a dynamic executable".
+- **Scanners:** sin claves funcionan `local`, `googlesearch` (solo genera enlaces) y `ovh` (rangos limitados). `numverify` necesita `NUMVERIFY_API_KEY`; `googlecse` necesita `GOOGLECSE_CX` y `GOOGLE_API_KEY`.
+- **Termux:** al ser estatico no depende de glibc, pero no se probo en Android. Si no ejecuta, se sugiere `pkg install golang && go install github.com/sundowndev/phoneinfoga/v2@latest`.
+- Prueba real en esta maquina: se instalo en `bin/phoneinfoga` (PhoneInfoga 2.11.0-5f6156f) y `--phoneinfoga +12025550123` termino con "2 scanner(s) succeeded" y guardo el resultado.
+
 ## Cambio de numeracion del menu
 
 | Antes | Ahora |
@@ -60,7 +75,8 @@ Agregada despues de que el usuario probo la version anterior y noto que habia qu
 | 5 TikTok | 6 TikTok |
 | 6 HTTrack | 7 HTTrack |
 | 7 Info de Telefono | 8 Info de Telefono |
-| 8 Salir | 9 Salir |
+| 8 Salir | 10 Salir |
+| - | 9 PhoneInfoga (nuevo, posterior) |
 
 ## Limitaciones conocidas
 - WhatsApp OSINT y Telegram OSINT siguen siendo marcadores de posicion (pendientes).
@@ -97,6 +113,6 @@ python cazadorrecon.py < /dev/null   # menu con entrada cerrada, debe salir con 
 2. Agregar flags CLI directos para las demas herramientas (`--sherlock`, `--maigret`, `--holehe`, `--tiktok`) para uso sin menu.
 3. Permitir un pais por defecto (ej. `--region MX`) para numeros sin `+`.
 4. Exportar resultados en JSON ademas de texto.
-5. Integrar otras herramientas del README (PhoneInfoga, Ignorant, SocialScan) como opciones opcionales.
+5. Integrar otras herramientas del README (Ignorant, SocialScan) como opciones opcionales. (PhoneInfoga ya esta integrado.)
 6. Agregar integracion continua (GitHub Actions) que ejecute la suite de pruebas.
 7. Opcion para usar proxies/Tor, o eliminar esos helpers si no se van a usar.

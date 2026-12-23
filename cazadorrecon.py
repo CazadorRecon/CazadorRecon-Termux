@@ -21,8 +21,11 @@ RESULT_DIR = Path(os.environ.get("CAZADOR_RESULTS_DIR") or (SCRIPT_DIR / "result
 
 RESULT_FOLDERS = [
     "sherlock", "maigret", "holehe", "whatsapp", "telegram",
-    "tiktok", "websites", "phone",
+    "tiktok", "websites", "phone", "phoneinfoga",
 ]
+
+# Binarios descargados por CazadorRecon (p. ej. PhoneInfoga).
+LOCAL_BIN_DIR = SCRIPT_DIR / "bin"
 
 PROXIES_FILE = SCRIPT_DIR / "proxies.txt"
 
@@ -125,7 +128,8 @@ def find_tool(binary):
         if found:
             return found
     exe_dir = Path(sys.executable).parent
-    folders = [exe_dir, exe_dir / "Scripts", PROJECT_VENV / "bin", PROJECT_VENV / "Scripts"]
+    folders = [exe_dir, exe_dir / "Scripts", PROJECT_VENV / "bin", PROJECT_VENV / "Scripts",
+               LOCAL_BIN_DIR]
     for folder in folders:
         for name in candidates:
             candidate = folder / name
@@ -288,6 +292,152 @@ def _install_failed(name, manual=None):
     return None
 
 
+# ---------------------------------------------------------------------------
+# PhoneInfoga (binario Go de GitHub releases)
+# ---------------------------------------------------------------------------
+
+PHONEINFOGA_RELEASES = "https://github.com/sundowndev/phoneinfoga/releases"
+PHONEINFOGA_DOWNLOAD = PHONEINFOGA_RELEASES + "/latest/download/"
+PHONEINFOGA_CHECKSUMS = "phoneinfoga_checksums.txt"
+TOOLS_PHONEINFOGA_MANUAL = (
+    f"descarga el archivo de tu sistema desde {PHONEINFOGA_RELEASES} "
+    "y coloca el binario 'phoneinfoga' en la carpeta bin/ junto a cazadorrecon.py"
+)
+TOOLS["phoneinfoga"] = TOOLS_PHONEINFOGA_MANUAL
+
+_PI_OS = {"linux": "Linux", "darwin": "Darwin", "windows": "Windows"}
+_PI_ARCH = {
+    "x86_64": "x86_64", "amd64": "x86_64",
+    "aarch64": "arm64", "arm64": "arm64",
+    "armv7l": "armv7", "armv7": "armv7",
+    "armv6l": "armv6", "armv6": "armv6",
+    "i386": "i386", "i686": "i386", "x86": "i386",
+}
+
+
+def phoneinfoga_asset_name(system=None, machine=None):
+    """Nombre del .tar.gz de PhoneInfoga para este sistema, o None si no hay version."""
+    import platform
+
+    system = (system if system is not None else platform.system()).lower()
+    machine = (machine if machine is not None else platform.machine()).lower()
+    os_name = _PI_OS.get(system)
+    arch = _PI_ARCH.get(machine)
+    if not os_name or not arch:
+        return None
+    if os_name == "Darwin" and arch not in ("x86_64", "arm64"):
+        return None
+    return f"phoneinfoga_{os_name}_{arch}.tar.gz"
+
+
+def _download_bytes(url, timeout=60, max_bytes=200 * 1024 * 1024):
+    import urllib.request
+
+    req = urllib.request.Request(url, headers={"User-Agent": "CazadorRecon/" + VERSION})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = resp.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError("descarga demasiado grande")
+    return data
+
+
+def _expected_sha256(checksums_text, asset):
+    for line in checksums_text.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[-1].lstrip("*") == asset:
+            digest = parts[0].lower()
+            if re.fullmatch(r"[0-9a-f]{64}", digest):
+                return digest
+    return None
+
+
+def _extract_phoneinfoga(archive_bytes, dest):
+    """Extrae SOLO el binario 'phoneinfoga' del tar.gz hacia dest (sin rutas)."""
+    import io
+    import tarfile
+
+    wanted = {"phoneinfoga", "phoneinfoga.exe"}
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as tar:
+        member = None
+        for m in tar.getmembers():
+            base = m.name.replace("\\", "/").split("/")[-1]
+            if m.isfile() and base in wanted and ".." not in m.name.replace("\\", "/").split("/"):
+                member = m
+                break
+        if member is None:
+            raise ValueError("el archivo no contiene el binario phoneinfoga")
+        src = tar.extractfile(member)
+        if src is None:
+            raise ValueError("no se pudo leer el binario")
+        data = src.read()
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".tmp")
+    tmp.write_bytes(data)
+    tmp.chmod(0o755)
+    tmp.replace(dest)
+    return dest
+
+
+def _binary_runs(path):
+    """True si el binario se puede ejecutar en este sistema."""
+    try:
+        r = subprocess.run([str(path), "version"], check=False, capture_output=True, timeout=30)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def install_phoneinfoga():
+    """Descarga PhoneInfoga desde GitHub, verifica SHA256 y lo guarda en bin/. Devuelve la ruta o None."""
+    import hashlib
+
+    manual = TOOLS["phoneinfoga"]
+    asset = phoneinfoga_asset_name()
+    if asset is None:
+        import platform
+        print(f"[!] No hay binario de PhoneInfoga para este sistema ({platform.system()} {platform.machine()}).")
+        return _install_failed("phoneinfoga", manual)
+
+    try:
+        print(f"[*] Descargando {asset} desde GitHub...", flush=True)
+        archive = _download_bytes(PHONEINFOGA_DOWNLOAD + asset)
+        checksums = _download_bytes(PHONEINFOGA_DOWNLOAD + PHONEINFOGA_CHECKSUMS).decode("utf-8", "replace")
+    except Exception as e:  # red, DNS, HTTP, timeout
+        print(f"[!] Error de descarga: {e}")
+        return _install_failed("phoneinfoga", manual)
+
+    expected = _expected_sha256(checksums, asset)
+    actual = hashlib.sha256(archive).hexdigest()
+    if expected is None:
+        print(f"[!] No se encontro el checksum de {asset}; se cancela la instalacion por seguridad.")
+        return _install_failed("phoneinfoga", manual)
+    if actual != expected:
+        print(f"[!] El checksum SHA256 de {asset} no coincide; se descarta la descarga.")
+        return _install_failed("phoneinfoga", manual)
+    print("[*] Checksum SHA256 verificado.", flush=True)
+
+    suffix = ".exe" if asset.startswith("phoneinfoga_Windows") else ""
+    dest = LOCAL_BIN_DIR / ("phoneinfoga" + suffix)
+    try:
+        _extract_phoneinfoga(archive, dest)
+    except Exception as e:
+        print(f"[!] No se pudo extraer PhoneInfoga: {e}")
+        return _install_failed("phoneinfoga", manual)
+
+    if not _binary_runs(dest):
+        print("[!] PhoneInfoga se descargo pero no se puede ejecutar en este sistema.")
+        if is_termux():
+            print("[i] En Termux/Android los binarios Linux pueden no funcionar. Alternativa: "
+                  "pkg install golang && go install github.com/sundowndev/phoneinfoga/v2@latest")
+        try:
+            dest.unlink()
+        except OSError:
+            pass
+        return _install_failed("phoneinfoga", manual)
+    return str(dest)
+
+
 def ensure_tool(name):
     """
     Devuelve la ruta del ejecutable. Si falta y la instalacion automatica esta
@@ -305,6 +455,12 @@ def ensure_tool(name):
         return None
 
     print(f"[*] Instalando dependencias para '{name}'...", flush=True)
+    if name == "phoneinfoga":
+        installed = install_phoneinfoga()
+        if installed:
+            print("[OK] 'phoneinfoga' instalado correctamente.")
+            return installed
+        return None
     if name in PIP_PACKAGES:
         rc = pip_install(PIP_PACKAGES[name])
         found = find_tool(name)
@@ -600,6 +756,55 @@ def _phone_type_name(phonenumbers, ntype):
     return names.get(ntype, "Desconocido")
 
 
+def normalize_phone_arg(phone):
+    """
+    Valida un numero para pasarlo como argumento. Devuelve el numero limpio
+    (solo '+' inicial y digitos) o None si no es valido o parece una opcion/inyeccion.
+    """
+    raw = (phone or "").strip()
+    if not raw or raw.startswith("-"):
+        return None
+    if not re.fullmatch(r"\+?[0-9\s().\-]+", raw):
+        return None
+    cleaned = ("+" if raw.startswith("+") else "") + re.sub(r"\D", "", raw)
+    digits = cleaned.lstrip("+")
+    if not (5 <= len(digits) <= 15):
+        return None
+    return cleaned
+
+
+def run_phoneinfoga(phone=None):
+    """Ejecuta 'phoneinfoga scan -n <numero>' y guarda la salida en results/phoneinfoga/."""
+    if phone is None:
+        phone = input("Telefono (formato internacional, ej. +12025550123): ")
+    number = normalize_phone_arg(phone)
+    if number is None:
+        print(f"[!] Numero no valido: '{(phone or '').strip()}'.")
+        print("[i] Usa formato internacional con codigo de pais, por ejemplo: +12025550123")
+        return False
+
+    binary = ensure_tool("phoneinfoga")
+    if not binary:
+        return False
+
+    print(f"\n[+] Ejecutando PhoneInfoga para: {number}", flush=True)
+    try:
+        result = subprocess.run([binary, "scan", "-n", number], check=False,
+                                capture_output=True, text=True, encoding="utf-8", errors="replace")
+    except OSError as e:
+        print(f"[!] No se pudo ejecutar phoneinfoga: {e}")
+        if is_termux():
+            print("[i] En Termux/Android el binario Linux de PhoneInfoga puede no funcionar.")
+        return False
+    output = (result.stdout or "") + (result.stderr or "")
+    if output:
+        print(output, end="" if output.endswith("\n") else "\n")
+    if result.returncode != 0:
+        return report_result("phoneinfoga", result.returncode)
+    path = save_text("phoneinfoga", f"{sanitize_filename(number, 'telefono')}_{timestamp()}.txt", output)
+    return report_result("phoneinfoga", 0, path)
+
+
 # ---------------------------------------------------------------------------
 # Menu interactivo
 # ---------------------------------------------------------------------------
@@ -613,7 +818,8 @@ MENU_OPTIONS = [
     ("6", "TikTok OSINT"),
     ("7", "Web Downloader (HTTrack)"),
     ("8", "Info de Telefono"),
-    ("9", "Salir"),
+    ("9", "PhoneInfoga"),
+    ("10", "Salir"),
 ]
 
 
@@ -628,7 +834,7 @@ def text_menu():
     print(f"\nCazadorRecon v{VERSION} | Kit OSINT\n")
     while True:
         print_menu()
-        choice = input("\nOpcion (1-9): ").strip()
+        choice = input("\nOpcion (1-10): ").strip()
 
         if choice == "1":
             username_search("sherlock", input("Username: "))
@@ -647,10 +853,12 @@ def text_menu():
         elif choice == "8":
             phone_lookup(input("Telefono (formato internacional, ej. +12025550123): "))
         elif choice == "9":
+            run_phoneinfoga()
+        elif choice == "10":
             print("Finalizado.")
             return 0
         else:
-            print("[!] Opcion no valida. Elige un numero del 1 al 9.")
+            print("[!] Opcion no valida. Elige un numero del 1 al 10.")
         print()
 
 
@@ -670,6 +878,8 @@ def build_parser():
                         help="no instala automaticamente las herramientas o librerias faltantes")
     parser.add_argument("--phone", metavar="NUMERO",
                         help="muestra informacion de un telefono (formato internacional, ej. +12025550123)")
+    parser.add_argument("--phoneinfoga", metavar="NUMERO",
+                        help="escanea un telefono con PhoneInfoga (se instala solo si falta)")
     return parser
 
 
@@ -684,6 +894,8 @@ def main(argv=None):
     global AUTO_INSTALL
     AUTO_INSTALL = not args.no_auto_install
     try:
+        if args.phoneinfoga is not None:
+            return 0 if run_phoneinfoga(args.phoneinfoga) else 1
         if args.phone is not None:
             return 0 if phone_lookup(args.phone) is not None else 1
         # Sin opciones o con --menu: menu interactivo

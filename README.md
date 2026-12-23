@@ -46,6 +46,7 @@ Al elegir una opcion del menu cuya herramienta falte, CazadorRecon la instala so
   - En Termux, si `python -m venv` no esta disponible, instala `python`.
 - **HTTrack:** Termux `pkg install -y httrack`; Debian/Ubuntu `apt-get install -y httrack` (con `sudo -n` si no eres root); macOS `brew install httrack`.
 - **Info de Telefono:** si falta `phonenumbers`, se instala con `pip` y se reintenta.
+- **PhoneInfoga:** descarga la ultima version desde [GitHub releases](https://github.com/sundowndev/phoneinfoga/releases) (archivo `.tar.gz` para tu sistema y arquitectura), verifica el SHA256 contra `phoneinfoga_checksums.txt`, extrae solo el binario `phoneinfoga` a `bin/` junto al script y comprueba que se ejecuta. PhoneInfoga v2 es un binario de Go, no un paquete de pip.
 
 Tambien encuentra herramientas instaladas dentro de `.venv/bin` aunque ejecutes `.venv/bin/python cazadorrecon.py` sin activar el entorno.
 
@@ -63,6 +64,7 @@ python cazadorrecon.py --no-auto-install
 python cazadorrecon.py            # abre el menu interactivo
 python cazadorrecon.py --menu     # abre el menu interactivo
 python cazadorrecon.py --phone +12025550123   # info de un telefono sin abrir el menu
+python cazadorrecon.py --phoneinfoga +12025550123   # escaneo con PhoneInfoga
 python cazadorrecon.py --version
 python cazadorrecon.py --help
 python cazadorrecon.py --no-auto-install   # no instala herramientas faltantes automaticamente
@@ -82,9 +84,10 @@ En el menu interactivo, `Ctrl+C` o el fin de la entrada (EOF) cierran el program
 | 6 | TikTok OSINT | Genera y guarda la URL del perfil | `results/tiktok/` |
 | 7 | Web Downloader (HTTrack) | Se instala solo si falta (`httrack`) | `results/websites/` |
 | 8 | Info de Telefono | Integrado (`phonenumbers`, se instala solo si falta) | `results/phone/` |
-| 9 | Salir | - | - |
+| 9 | PhoneInfoga | Se instala solo si falta (descarga a `bin/`) | `results/phoneinfoga/` |
+| 10 | Salir | - | - |
 
-> Nota: en v21.0 se agrego Holehe como opcion 3, por lo que las opciones 3-8 anteriores se desplazaron un lugar.
+> Nota: en v21.0 se agrego Holehe como opcion 3, por lo que las opciones 3-8 anteriores se desplazaron un lugar. Despues se agrego PhoneInfoga como opcion 9 y Salir paso a 10.
 
 ## Pruebas
 
@@ -98,13 +101,20 @@ python -m unittest discover -s tests -v
 
 Ver [NOTES.md](NOTES.md) para los cambios de esta actualizacion, limitaciones conocidas y el roadmap sugerido.
 
+## PhoneInfoga
+
+PhoneInfoga (v2) escanea un numero con `phoneinfoga scan -n <numero>`. Sin claves de API funcionan:
+
+- `local`: formato local, E164, internacional y pais (sin conexion).
+- `googlesearch`: genera enlaces de busqueda de Google (dorks) para abrir manualmente.
+- `ovh`: consulta la API publica de OVH Telecom (solo algunos rangos de Francia, Belgica, Espana, Reino Unido y Suiza).
+
+Requieren claves de API en variables de entorno / `.env`: `numverify` (`NUMVERIFY_API_KEY`) y `googlecse` (`GOOGLECSE_CX`, `GOOGLE_API_KEY`). Sin ellas simplemente no aparecen en los resultados.
+
+Termux: los binarios publicados para Linux estan enlazados estaticamente (no dependen de glibc), pero no se probo en un Android real. Si el binario no se ejecuta, una alternativa es `pkg install golang && go install github.com/sundowndev/phoneinfoga/v2@latest`.
+
 ## Otras herramientas recomendadas
 
-### PhoneInfoga (Excelente para números)
-```bash
-git clone https://github.com/sundowndev/phoneinfoga.git
-cd phoneinfoga && pip install -r requirements.txt
-```
 
 ### theHarvester
 ```bash
