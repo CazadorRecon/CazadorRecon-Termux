@@ -1,6 +1,7 @@
 """Pruebas unitarias de CazadorRecon (unittest, sin dependencias extra)."""
 
 import io
+import json
 import os
 import re
 import shutil
@@ -110,7 +111,7 @@ class TestCLI(BaseCase):
         self.assertNotIn("Traceback", p.stderr)
 
     def test_menu_then_exit(self):
-        p = run_cli(stdin="99\n10\n")
+        p = run_cli(stdin="99\n13\n")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("Opcion no valida", p.stdout)
         self.assertIn("Holehe", p.stdout)
@@ -201,7 +202,7 @@ class TestPhone(BaseCase):
 
     @with_phonenumbers
     def test_menu_option_phone(self):
-        with mock.patch("builtins.input", side_effect=["8", "+12025550123", "10"]):
+        with mock.patch("builtins.input", side_effect=["8", "+12025550123", "13"]):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         self.assertIn("Washington", out)
@@ -699,7 +700,7 @@ class TestStdlibOnlyTopLevel(unittest.TestCase):
                            env=dict(os.environ, CAZADOR_RESULTS_DIR=tmp),
                            capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("Opcion (1-10)", p.stdout)
+        self.assertIn("Opcion (1-13)", p.stdout)
         self.assertNotIn("Traceback", p.stderr)
 
 
@@ -1029,22 +1030,22 @@ class TestMenuNumbering(BaseCase):
         labels = dict(cz.MENU_OPTIONS)
         self.assertEqual(labels["8"], "Info de Telefono")
         self.assertEqual(labels["9"], "PhoneInfoga")
-        self.assertEqual(labels["10"], "Salir")
+        self.assertEqual(labels["13"], "Salir")
 
     def test_option_9_runs_phoneinfoga(self):
         with mock.patch.object(cz, "run_phoneinfoga") as rp, \
-             mock.patch("builtins.input", side_effect=["9", "+12025550123", "10"]):
+             mock.patch("builtins.input", side_effect=["9", "+12025550123", "13"]):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         rp.assert_called_once_with()
-        self.assertIn("10. Salir", out)
+        self.assertIn("13. Salir", out)
 
     def test_old_exit_9_is_not_exit(self):
         with mock.patch.object(cz, "run_phoneinfoga"), \
-             mock.patch("builtins.input", side_effect=["9", "+12025550123", "99", "10"]):
+             mock.patch("builtins.input", side_effect=["9", "+12025550123", "99", "13"]):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
-        self.assertIn("1 al 10", out)
+        self.assertIn("1 al 13", out)
 
 
 # ---------------------------------------------------------------------------
@@ -1250,7 +1251,7 @@ class TestTelegramRun(BaseCase):
 
     def test_menu_option_5(self):
         with mock.patch.object(cz, "telegram_osint") as tg, \
-             mock.patch("builtins.input", side_effect=["5", "10"]):
+             mock.patch("builtins.input", side_effect=["5", "13"]):
             code, _ = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         tg.assert_called_once_with()
@@ -1350,7 +1351,7 @@ class TestWhatsApp(BaseCase):
 
     def test_menu_option_4(self):
         with mock.patch.object(cz, "whatsapp_osint") as wa, \
-             mock.patch("builtins.input", side_effect=["4", "10"]):
+             mock.patch("builtins.input", side_effect=["4", "13"]):
             code, _ = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         wa.assert_called_once_with()
@@ -1445,11 +1446,11 @@ class TestHunterAnimation(BaseCase):
         with mock.patch.object(cz, "should_play_animation", return_value=True), \
              mock.patch.object(cz, "play_hunter_animation", wraps=cz.play_hunter_animation) as play, \
              mock.patch("time.sleep", side_effect=KeyboardInterrupt), \
-             mock.patch("builtins.input", side_effect=["10"]):
+             mock.patch("builtins.input", side_effect=["13"]):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         play.assert_called_once()
-        self.assertIn("10. Salir", out)
+        self.assertIn("13. Salir", out)
         self.assertIn("Finalizado", out)
 
     def test_should_play_rules(self):
@@ -1467,7 +1468,7 @@ class TestHunterAnimation(BaseCase):
     def _menu_call(self, argv):
         with mock.patch.object(cz, "should_play_animation", return_value=True) as spa, \
              mock.patch.object(cz, "play_hunter_animation") as play, \
-             mock.patch("builtins.input", side_effect=["10"]):
+             mock.patch("builtins.input", side_effect=["13"]):
             code, _ = self.capture(cz.main, argv)
         self.assertEqual(code, 0)
         return play.called, spa.call_args
@@ -1516,7 +1517,7 @@ class TestHunterAnimation(BaseCase):
         p = run_cli("--anim")
         self.assertEqual(p.returncode, 0)
         self.assertIn("BANG!", p.stdout)
-        self.assertNotIn("Opcion (1-10)", p.stdout)
+        self.assertNotIn("Opcion (1-1", p.stdout)
 
 
 class TestKaliEnsurepipFallback(BaseCase):
@@ -2324,7 +2325,7 @@ class TestHolehePdf(BaseCase):
 
     def test_menu_option_3_generates_pdf(self):
         completed = subprocess.CompletedProcess([], 0, stdout=HOLEHE_SAMPLE, stderr="")
-        answers = iter(["3", "user@example.com", "10"])
+        answers = iter(["3", "user@example.com", "13"])
         with mock.patch("builtins.input", side_effect=lambda *a: next(answers)), \
              mock.patch.object(cz, "find_tool", return_value="/usr/bin/holehe"), \
              mock.patch.object(cz.subprocess, "run", return_value=completed), \
@@ -2334,3 +2335,567 @@ class TestHolehePdf(BaseCase):
         self.assertEqual(len(list((self.results / "holehe").glob("*.pdf"))), 1)
         self.assertIn("[+] PDF guardado en:", out)
         opener.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# User Scanner, Ignorant y Pivote correo -> usuario
+# ---------------------------------------------------------------------------
+
+US_JSON_EMAIL = [
+    {"status": "Registered", "reason": "", "email": "user@example.com", "site_name": "Pinterest",
+     "category": "Social", "url": "https://pinterest.com", "extra": {}, "media": {}},
+    {"status": "Registered", "reason": "", "email": "user@example.com", "site_name": "Github",
+     "category": "Dev", "url": "https://github.com", "extra": {"login": "johndoe", "profile": "https://github.com/johndoe"},
+     "media": {}},
+    {"status": "Not Registered", "reason": "", "email": "user@example.com", "site_name": "Gravatar",
+     "category": "Social", "url": "https://gravatar.com", "extra": {}, "media": {}},
+    {"status": "Error", "reason": "Unexpected 400 response body", "email": "user@example.com",
+     "site_name": "Instagram", "category": "Social", "url": "", "extra": {}, "media": {}},
+    {"status": "Skipped", "reason": "Notifies the target by forgot password email or similar",
+     "email": "user@example.com", "site_name": "Slowly", "category": "Social", "url": "", "extra": {}, "media": {}},
+]
+
+US_TEXT_USER = """\x1b[36m Checking username: octocat\x1b[0m
+
+== DEV SITES ==
+  [\u2714] Github [https://github.com/octocat] (octocat): Found
+      \u251c\u2500\u2500 name: The Octocat
+      \u2514\u2500\u2500 avatar:
+https://avatars.githubusercontent.com/u/583231?v=4
+
+== SOCIAL SITES ==
+  [!] Tiktok [https://www.tiktok.com/@octocat] (octocat): Error (No public
+account (a private one looks the same))
+  [\u2718] Gravatar [https://gravatar.com/octocat] (octocat): Not Found
+  [~] Slowly (octocat): Skipped
+
+[i] Scan complete.
+  Total hits: 1
+"""
+
+IGNORANT_SAMPLE = """Twitter : @palenath
+Github : https://github.com/megadose/ignorant
+
+
+*******************
+   +1 2025550123
+*******************
+\x1b[35m[-] amazon.com\x1b[0m
+\x1b[32m[+] instagram.com\x1b[0m
+\x1b[31m[x] snapchat.com\x1b[0m
+
+[+] Phone number used, [-] Phone number not used, [x] Rate limit
+3 websites checked in 0.93 seconds
+"""
+
+GRAVATAR_FOUND = {
+    "status": "found", "message": "Perfil publico encontrado en Gravatar.", "url": "https://en.gravatar.com/abc.json",
+    "profile": {
+        "displayName": "John Doe", "preferredUsername": "johnnyd", "profileUrl": "https://gravatar.com/johnnyd",
+        "aboutMe": "Hola", "location": "", "thumbnailUrl": "https://0.gravatar.com/avatar/abc",
+        "accounts": [{"service": "Twitter", "shortname": "twitter", "username": "jdoe_x",
+                      "url": "https://twitter.com/jdoe_x"}],
+        "photos": [], "urls": ["https://example.org/john"],
+    },
+}
+GRAVATAR_404 = {"status": "not_found", "message": "Sin perfil publico en Gravatar (404).", "profile": None, "url": "u"}
+
+
+def _pdf_uris_new(data):
+    return re.findall(rb"/URI \(", data)
+
+
+class _NewModulesBase(BaseCase):
+    def setUp(self):
+        super().setUp()
+        self._auto = cz.AUTO_OPEN
+        cz.AUTO_OPEN = True
+
+    def tearDown(self):
+        cz.AUTO_OPEN = self._auto
+        super().tearDown()
+
+    def poppler(self, path):
+        if not shutil.which("pdftotext"):
+            return None
+        p = subprocess.run(["pdftotext", "-layout", str(path), "-"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+
+class TestInputValidationNew(_NewModulesBase):
+    def test_email_valid(self):
+        for e in ("user@example.com", "john.doe+work@example.com", " john_doe@example.org "):
+            self.assertIsNotNone(cz.normalize_email_arg(e), e)
+
+    def test_email_invalid(self):
+        for e in ("", "nope", "a b@example.com", "-x@example.com", "a@example", "a@@example.com",
+                  "a@example.com;id", "$(id)@example.com", "a@example.com\n", ".a@example.com", "a..b@example.com"):
+            if e == "a@example.com\n":
+                continue  # strip() quita el salto final
+            self.assertIsNone(cz.normalize_email_arg(e), e)
+
+    def test_username_valid_and_invalid(self):
+        self.assertEqual(cz.normalize_username_arg("@octocat"), "octocat")
+        self.assertEqual(cz.normalize_username_arg("john.doe_1"), "john.doe_1")
+        for u in ("", "-x", "--help", "a b", "a;id", "$(id)", "a/b", "a" * 65):
+            self.assertIsNone(cz.normalize_username_arg(u), u)
+
+
+class TestUserScanner(_NewModulesBase):
+    def test_parse_json_email(self):
+        r = cz.parse_user_scanner_json(US_JSON_EMAIL)
+        self.assertEqual([e["site"] for e in r["found"]], ["Pinterest", "Github"])
+        self.assertEqual([e["site"] for e in r["not_found"]], ["Gravatar"])
+        self.assertEqual([e["site"] for e in r["errors"]], ["Instagram", "Slowly"])
+        self.assertIn("login: johndoe", r["found"][1]["details"])
+
+    def test_parse_json_zero_hits(self):
+        r = cz.parse_user_scanner_json([{"status": "Not Found", "site_name": "A", "url": "https://a.com"}])
+        self.assertEqual(r["found"], [])
+        self.assertEqual(len(r["not_found"]), 1)
+
+    def test_parse_json_bad_shape(self):
+        with self.assertRaises(ValueError):
+            cz.parse_user_scanner_json({"x": 1})
+
+    def test_parse_text_username_ansi_and_wrapped(self):
+        r = cz.parse_user_scanner_text(US_TEXT_USER)
+        self.assertEqual([e["site"] for e in r["found"]], ["Github"])
+        self.assertEqual(r["found"][0]["url"], "https://github.com/octocat")
+        self.assertIn("name: The Octocat", r["found"][0]["details"])
+        self.assertTrue(any("avatars.githubusercontent.com" in d for d in r["found"][0]["details"]))
+        self.assertEqual([e["site"] for e in r["not_found"]], ["Gravatar"])
+        self.assertEqual(sorted(e["site"] for e in r["errors"]), ["Slowly", "Tiktok"])
+        tiktok = [e for e in r["errors"] if e["site"] == "Tiktok"][0]
+        self.assertIn("private", tiktok["reason"])
+
+    def test_pdf(self):
+        r = cz.parse_user_scanner_json(US_JSON_EMAIL)
+        path = Path(self._tmp.name) / "us.pdf"
+        cz.write_user_scanner_pdf(path, "user@example.com", "email", r)
+        data = path.read_bytes()
+        self.assertTrue(data.startswith(b"%PDF-1.4"))
+        self.assertTrue(_pdf_uris_new(data))
+        text = self.poppler(path)
+        if text is not None:
+            self.assertIn("Reporte User Scanner", text)
+            self.assertIn("Encontrados: 2", text)
+            self.assertLess(text.index("Sitios encontrados"), text.index("Error, limite u omitidos"))
+            self.assertLess(text.index("Error, limite u omitidos"), text.index("Sitios no encontrados"))
+
+    def _run(self, target="user@example.com", mode="email", rc=0, json_data=US_JSON_EMAIL, **kwargs):
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append((cmd, kw))
+            if json_data is not None:
+                Path(cmd[cmd.index("-o") + 1]).write_text(json.dumps(json_data), encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, rc, stdout="salida de user-scanner\n", stderr="")
+
+        with mock.patch.object(cz, "find_tool", return_value="/x/user-scanner"), \
+             mock.patch.object(cz.subprocess, "run", side_effect=fake_run), \
+             mock.patch.object(cz, "open_file_default", return_value="termux-open") as opener:
+            ok, out = self.capture(cz.user_scanner_lookup, target, mode=mode, **kwargs)
+        d = self.results / "user_scanner"
+        return ok, out, sorted(d.glob("*.txt")) if d.exists() else [], sorted(d.glob("*.pdf")) if d.exists() else [], calls, opener
+
+    def test_lookup_email_writes_txt_pdf(self):
+        ok, out, txts, pdfs, calls, opener = self._run()
+        self.assertTrue(ok)
+        self.assertEqual(len(txts), 1)
+        self.assertEqual(len(pdfs), 1)
+        self.assertTrue(txts[0].name.startswith("user@example.com_email_"))
+        self.assertEqual(pdfs[0].stem, txts[0].stem)
+        cmd, kw = calls[0]
+        self.assertEqual(cmd[1:3], ["-e", "user@example.com"])
+        self.assertIn("--all", cmd)
+        self.assertEqual(cmd[cmd.index("-f") + 1], "json")
+        self.assertEqual(kw.get("stdin"), subprocess.DEVNULL)
+        self.assertIn(f"[+] PDF guardado en: {pdfs[0]}", out)
+        self.assertIn("Encontrados: 2", txts[0].read_text(encoding="utf-8"))
+        opener.assert_not_called()
+
+    def test_lookup_username_flag(self):
+        ok, out, txts, pdfs, calls, opener = self._run(target="@octocat", mode="username")
+        self.assertTrue(ok)
+        self.assertEqual(calls[0][0][1:3], ["-u", "octocat"])
+        self.assertTrue(txts[0].name.startswith("octocat_username_"))
+
+    def test_lookup_text_fallback_without_json(self):
+        ok, out, txts, pdfs, calls, opener = self._run(json_data=None)
+        self.assertTrue(ok)
+        self.assertEqual(len(pdfs), 1)
+
+    def test_lookup_failure(self):
+        ok, out, txts, pdfs, calls, opener = self._run(rc=1, json_data=None)
+        self.assertFalse(ok)
+        self.assertEqual((txts, pdfs), ([], []))
+
+    def test_bad_inputs_rejected_without_running(self):
+        for target, mode in (("bad email", "email"), ("-e", "email"), ("a;id@example.com", "email"),
+                             ("bad user", "username"), ("--help", "username"), ("x$(id)", "username")):
+            with mock.patch.object(cz, "ensure_tool") as et:
+                ok, out = self.capture(cz.user_scanner_lookup, target, mode=mode)
+            self.assertFalse(ok, target)
+            et.assert_not_called()
+            self.assertIn("no valido", out)
+
+    def test_pdf_failure_keeps_txt(self):
+        with mock.patch.object(cz, "write_user_scanner_pdf", side_effect=RuntimeError("boom")):
+            ok, out, txts, pdfs, calls, opener = self._run()
+        self.assertTrue(ok)
+        self.assertEqual(len(txts), 1)
+        self.assertEqual(pdfs, [])
+        self.assertIn("No se pudo generar el PDF de user-scanner", out)
+
+    def _tty(self, isatty, no_open=False, open_pdf=True):
+        def fake_run(cmd, **kw):
+            Path(cmd[cmd.index("-o") + 1]).write_text(json.dumps(US_JSON_EMAIL), encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        stdout = mock.Mock()
+        stdout.isatty.return_value = isatty
+        buf = io.StringIO()
+        stdout.write = buf.write
+        cz.AUTO_OPEN = not no_open
+        with mock.patch.dict(os.environ, {}), \
+             mock.patch.object(cz.sys, "stdout", stdout), \
+             mock.patch.object(cz, "find_tool", return_value="/x/user-scanner"), \
+             mock.patch.object(cz.subprocess, "run", side_effect=fake_run), \
+             mock.patch.object(cz, "open_file_default", return_value="termux-open") as opener:
+            os.environ.pop("CAZADOR_NO_OPEN", None)
+            cz.user_scanner_lookup("user@example.com", mode="email", open_pdf=open_pdf)
+        return opener
+
+    def test_auto_open_tty(self):
+        self._tty(True).assert_called_once()
+
+    def test_no_open_not_tty(self):
+        self._tty(False).assert_not_called()
+
+    def test_no_open_flag(self):
+        self._tty(True, no_open=True).assert_not_called()
+
+    def test_open_pdf_false(self):
+        self._tty(True, open_pdf=False).assert_not_called()
+
+    def test_menu_option_10(self):
+        with mock.patch.object(cz, "user_scanner_lookup") as us, \
+             mock.patch("builtins.input", side_effect=["10", "2", "octocat", "13"]):
+            code, out = self.capture(cz.main, [])
+        self.assertEqual(code, 0)
+        us.assert_called_once_with("octocat", mode="username")
+        self.assertIn("10. User Scanner", out)
+
+    def test_cli_flags(self):
+        with mock.patch.object(cz, "user_scanner_lookup", return_value=True) as us:
+            self.assertEqual(cz.main(["--user-scanner-email", "user@example.com"]), 0)
+            us.assert_called_with("user@example.com", mode="email")
+            self.assertEqual(cz.main(["--user-scanner-user", "octocat"]), 0)
+            us.assert_called_with("octocat", mode="username")
+        p = run_cli("--help")
+        self.assertIn("--user-scanner-email", p.stdout)
+        self.assertIn("--user-scanner-user", p.stdout)
+
+    def test_cli_bad_email_exit_1(self):
+        p = run_cli("--user-scanner-email", "no-es-correo", "--no-open")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("no valido", p.stdout)
+
+
+class TestIgnorant(_NewModulesBase):
+    @with_phonenumbers
+    def test_split_auto_plus(self):
+        with mock.patch("builtins.print"):
+            self.assertEqual(cz.split_phone_for_ignorant("12025550123"), ("+12025550123", "1", "2025550123"))
+            self.assertEqual(cz.split_phone_for_ignorant("+1 (202) 555-0123"), ("+12025550123", "1", "2025550123"))
+            self.assertEqual(cz.split_phone_for_ignorant("525512345678")[1:], ("52", "5512345678"))
+
+    def test_split_rejects_bad(self):
+        for bad in ("", "abc", "12;id", "--help", "-12025550123", "12$(id)", "1"):
+            with mock.patch.object(cz, "ensure_python_package") as ep:
+                self.assertIsNone(cz.split_phone_for_ignorant(bad), bad)
+            ep.assert_not_called()
+
+    def test_parse_output_ansi(self):
+        r = cz.parse_ignorant_output(IGNORANT_SAMPLE)
+        self.assertEqual(r["sites"], [
+            {"domain": "amazon.com", "status": "not_used"},
+            {"domain": "instagram.com", "status": "found"},
+            {"domain": "snapchat.com", "status": "rate_limit"},
+        ])
+        self.assertEqual(r["checked"], 3)
+
+    def test_parse_empty(self):
+        self.assertEqual(cz.parse_ignorant_output("")["sites"], [])
+
+    def test_pdf(self):
+        path = Path(self._tmp.name) / "ig.pdf"
+        cz.write_ignorant_pdf(path, "+12025550123", "1", "2025550123", cz.parse_ignorant_output(IGNORANT_SAMPLE))
+        data = path.read_bytes()
+        self.assertTrue(data.startswith(b"%PDF-1.4"))
+        self.assertEqual(len(_pdf_uris_new(data)), 3)
+        text = self.poppler(path)
+        if text is not None:
+            self.assertIn("Reporte Ignorant", text)
+            self.assertIn("Encontrado [+]", text)
+            self.assertIn("Limite o error [x]", text)
+            self.assertIn("suelen limitar", text)
+
+    def _run(self, phone="12025550123", rc=0, **kwargs):
+        cp = subprocess.CompletedProcess([], rc, stdout=IGNORANT_SAMPLE, stderr="")
+        with mock.patch.object(cz, "find_tool", return_value="/x/ignorant"), \
+             mock.patch.object(cz.subprocess, "run", return_value=cp) as run, \
+             mock.patch.object(cz, "open_file_default", return_value="termux-open") as opener:
+            ok, out = self.capture(cz.ignorant_lookup, phone, **kwargs)
+        d = self.results / "ignorant"
+        return ok, out, sorted(d.glob("*.txt")) if d.exists() else [], sorted(d.glob("*.pdf")) if d.exists() else [], run, opener
+
+    @with_phonenumbers
+    def test_lookup_mocked(self):
+        ok, out, txts, pdfs, run, opener = self._run()
+        self.assertTrue(ok)
+        self.assertEqual(run.call_args[0][0], ["/x/ignorant", "--no-color", "--no-clear", "1", "2025550123"])
+        self.assertEqual(run.call_args[1].get("stdin"), subprocess.DEVNULL)
+        self.assertEqual(len(txts), 1)
+        self.assertEqual(len(pdfs), 1)
+        self.assertTrue(txts[0].name.startswith("12025550123_"))
+        self.assertIn("[i] Sin '+': usando +12025550123", out)
+        self.assertIn(f"[+] PDF guardado en: {pdfs[0]}", out)
+        opener.assert_not_called()
+
+    def test_lookup_bad_input(self):
+        for bad in ("12;id", "--help", "abc"):
+            with mock.patch.object(cz, "ensure_tool") as et:
+                ok, out = self.capture(cz.ignorant_lookup, bad)
+            self.assertFalse(ok)
+            et.assert_not_called()
+
+    @with_phonenumbers
+    def test_lookup_failure(self):
+        ok, out, txts, pdfs, run, opener = self._run(rc=2)
+        self.assertFalse(ok)
+        self.assertEqual((txts, pdfs), ([], []))
+
+    @with_phonenumbers
+    def test_auto_open_tty_and_no_open(self):
+        stdout = mock.Mock()
+        stdout.isatty.return_value = True
+        stdout.write = io.StringIO().write
+        cp = subprocess.CompletedProcess([], 0, stdout=IGNORANT_SAMPLE, stderr="")
+        with mock.patch.dict(os.environ, {}), mock.patch.object(cz.sys, "stdout", stdout), \
+             mock.patch.object(cz, "find_tool", return_value="/x/ignorant"), \
+             mock.patch.object(cz.subprocess, "run", return_value=cp), \
+             mock.patch.object(cz, "open_file_default", return_value="termux-open") as opener:
+            os.environ.pop("CAZADOR_NO_OPEN", None)
+            cz.ignorant_lookup("+12025550123")
+        opener.assert_called_once()
+        cz.AUTO_OPEN = False
+        with mock.patch.object(cz.sys, "stdout", stdout), \
+             mock.patch.object(cz, "find_tool", return_value="/x/ignorant"), \
+             mock.patch.object(cz.subprocess, "run", return_value=cp), \
+             mock.patch.object(cz, "open_file_default") as opener:
+            cz.ignorant_lookup("+12025550123")
+        opener.assert_not_called()
+
+    def test_menu_and_cli(self):
+        with mock.patch.object(cz, "ignorant_lookup") as ig, \
+             mock.patch("builtins.input", side_effect=["11", "12025550123", "13"]):
+            code, out = self.capture(cz.main, [])
+        ig.assert_called_once_with("12025550123")
+        self.assertIn("11. Ignorant", out)
+        with mock.patch.object(cz, "ignorant_lookup", return_value=True) as ig:
+            self.assertEqual(cz.main(["--ignorant", "12025550123"]), 0)
+            ig.assert_called_once_with("12025550123")
+        p = run_cli("--ignorant", "12;id", "--no-open")
+        self.assertEqual(p.returncode, 1)
+
+
+class TestEmailPivot(_NewModulesBase):
+    def test_candidates_dots(self):
+        c = cz.email_username_candidates("john.doe@example.com")
+        self.assertEqual(c[0], "john.doe")
+        self.assertIn("johndoe", c)
+        self.assertIn("john_doe", c)
+
+    def test_candidates_plus_tag(self):
+        c = cz.email_username_candidates("john.doe+work@example.com")
+        self.assertEqual(c[0], "john.doe")
+        self.assertIn("johndoe", c)
+        self.assertFalse(any("work" in x for x in c))
+
+    def test_candidates_trailing_year(self):
+        c = cz.email_username_candidates("maria.lopez1993@example.com")
+        self.assertEqual(c[0], "maria.lopez1993")
+        self.assertIn("maria.lopez", c)
+        self.assertIn("marialopez", c)
+
+    def test_candidates_dedup_length_cap(self):
+        c = cz.email_username_candidates("johndoe@example.com")
+        self.assertEqual(c, ["johndoe"])
+        self.assertEqual(cz.email_username_candidates("ab@example.com"), [])
+        c = cz.email_username_candidates("a.b.c.d.1990@example.com", extra=["johnnyd", "JOHNNYd", "x"])
+        self.assertEqual(len(c), len({x.lower() for x in c}))
+        self.assertTrue(all(len(x) >= 3 for x in c))
+        self.assertLessEqual(len(c), 8)
+        self.assertEqual(cz.email_username_candidates("no-es-correo"), [])
+
+    def test_gravatar_hash(self):
+        import hashlib
+        self.assertEqual(cz.gravatar_hash(" User@Example.com "), hashlib.sha256(b"user@example.com").hexdigest())
+
+    def _fake_urlopen(self, status=200, body=b"", error=None):
+        import urllib.error
+
+        class Resp:
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *a):
+                return False
+
+            def read(self_inner, n=-1):
+                return body
+
+        def opener(req, timeout=None):
+            self.requested = req.full_url
+            if error is not None:
+                raise error
+            return Resp()
+        return opener
+
+    def test_gravatar_found(self):
+        payload = {"entry": [{
+            "displayName": "John Doe", "preferredUsername": "johnnyd", "profileUrl": "https://gravatar.com/johnnyd",
+            "aboutMe": "x" * 1000, "thumbnailUrl": "https://0.gravatar.com/avatar/abc",
+            "accounts": [{"shortname": "twitter", "name": "Twitter", "username": "jdoe_x",
+                          "url": "https://twitter.com/jdoe_x"}, {"shortname": "bad", "url": "javascript:alert(1)"}],
+            "photos": [{"value": "https://2.gravatar.com/avatar/abc", "type": "thumbnail"}],
+        }]}
+        with mock.patch("urllib.request.urlopen", side_effect=self._fake_urlopen(body=json.dumps(payload).encode())):
+            g = cz.fetch_gravatar_profile("user@example.com")
+        self.assertEqual(g["status"], "found")
+        self.assertIn(cz.gravatar_hash("user@example.com"), self.requested)
+        p = g["profile"]
+        self.assertEqual(p["preferredUsername"], "johnnyd")
+        self.assertLessEqual(len(p["aboutMe"]), 300)
+        self.assertEqual(p["accounts"][0]["username"], "jdoe_x")
+        self.assertEqual(p["accounts"][1]["url"], "")
+        self.assertEqual(cz.gravatar_candidate_usernames(p), ["johnnyd", "jdoe_x"])
+
+    def test_gravatar_generated_username_not_candidate(self):
+        self.assertEqual(cz.gravatar_candidate_usernames(
+            {"preferredUsername": "g2-b58996c504c5638798eb6b511e6f49af", "accounts": []}), [])
+
+    def test_gravatar_404(self):
+        import urllib.error
+        err = urllib.error.HTTPError("u", 404, "Not Found", {}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=self._fake_urlopen(error=err)):
+            g = cz.fetch_gravatar_profile("johndoe@example.com")
+        self.assertEqual(g["status"], "not_found")
+
+    def test_gravatar_network_error_and_bad_json(self):
+        import urllib.error
+        with mock.patch("urllib.request.urlopen", side_effect=self._fake_urlopen(error=urllib.error.URLError("sin red"))):
+            g = cz.fetch_gravatar_profile("user@example.com")
+        self.assertEqual(g["status"], "error")
+        self.assertIn("sin red", g["message"])
+        with mock.patch("urllib.request.urlopen", side_effect=self._fake_urlopen(body=b"no json")):
+            self.assertEqual(cz.fetch_gravatar_profile("user@example.com")["status"], "error")
+
+    def test_social_links(self):
+        links = dict(cz.pivot_social_links("john.doe"))
+        self.assertEqual(links["Instagram"], "https://www.instagram.com/john.doe/")
+        self.assertEqual(links["TikTok"], "https://www.tiktok.com/@john.doe")
+        self.assertEqual(links["X (Twitter)"], "https://x.com/john.doe")
+        self.assertEqual(set(links), {"Instagram", "Facebook", "TikTok", "X (Twitter)", "GitHub", "Telegram"})
+
+    def _pivot(self, email="john.doe@example.com", gravatar=GRAVATAR_404, **kwargs):
+        with mock.patch.object(cz, "open_file_default") as opener:
+            ok, out = self.capture(cz.email_pivot, email, gravatar_fetcher=lambda e: gravatar, **kwargs)
+        d = self.results / "pivot"
+        return ok, out, sorted(d.glob("*.txt")) if d.exists() else [], sorted(d.glob("*.pdf")) if d.exists() else [], opener
+
+    def test_pivot_404_saves_reports(self):
+        ok, out, txts, pdfs, opener = self._pivot()
+        self.assertTrue(ok)
+        self.assertEqual((len(txts), len(pdfs)), (1, 1))
+        self.assertIn("Sin perfil publico", out)
+        text = txts[0].read_text(encoding="utf-8")
+        self.assertIn("johndoe", text)
+        self.assertIn("https://www.instagram.com/john.doe/", text)
+        data = pdfs[0].read_bytes()
+        self.assertTrue(data.startswith(b"%PDF-1.4"))
+        self.assertGreaterEqual(len(_pdf_uris_new(data)), 6)
+        ptext = self.poppler(pdfs[0])
+        if ptext is not None:
+            self.assertIn("Pivote Correo a Usuario", ptext)
+        opener.assert_not_called()
+
+    def test_pivot_gravatar_found_adds_candidates(self):
+        ok, out, txts, pdfs, opener = self._pivot(gravatar=GRAVATAR_FOUND)
+        self.assertTrue(ok)
+        self.assertIn("johnnyd", out)
+        self.assertIn("jdoe_x", out)
+        self.assertIn("Cuenta enlazada", out)
+        ptext = self.poppler(pdfs[0])
+        if ptext is not None:
+            self.assertIn("johnnyd", ptext)
+            self.assertIn("jdoe_x", ptext)
+
+    def test_pivot_bad_email(self):
+        for bad in ("", "nope", "a b@example.com", "-x@example.com", "a@example.com;id"):
+            with mock.patch.object(cz, "fetch_gravatar_profile") as fg:
+                ok, out = self.capture(cz.email_pivot, bad)
+            self.assertFalse(ok)
+            fg.assert_not_called()
+
+    def test_pivot_interactive_enter_skips(self):
+        with mock.patch("builtins.input", return_value="") as inp, \
+             mock.patch.object(cz, "username_search") as us:
+            ok, out, *_ = self._pivot(interactive=True)
+        us.assert_not_called()
+        inp.assert_called_once()
+
+    def test_pivot_interactive_sherlock(self):
+        with mock.patch("builtins.input", side_effect=["1", "2"]), \
+             mock.patch.object(cz, "username_search") as us:
+            self._pivot(interactive=True)
+        us.assert_called_once_with("sherlock", "johndoe")
+
+    def test_pivot_interactive_user_scanner(self):
+        with mock.patch("builtins.input", side_effect=["3", ""]), \
+             mock.patch.object(cz, "user_scanner_lookup") as us:
+            self._pivot(interactive=True)
+        us.assert_called_once_with("john.doe", mode="username")
+
+    def test_pivot_cli_does_not_prompt(self):
+        with mock.patch.object(cz, "fetch_gravatar_profile", return_value=GRAVATAR_404), \
+             mock.patch("builtins.input", side_effect=AssertionError("no debe preguntar")):
+            code, out = self.capture(cz.main, ["--pivot", "john.doe@example.com", "--no-open"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(list((self.results / "pivot").glob("*.pdf"))), 1)
+
+    def test_pivot_cli_bad_email(self):
+        p = run_cli("--pivot", "no-es-correo", "--no-open")
+        self.assertEqual(p.returncode, 1)
+
+    def test_menu_option_12(self):
+        with mock.patch.object(cz, "email_pivot") as pv, \
+             mock.patch("builtins.input", side_effect=["12", "user@example.com", "13"]):
+            code, out = self.capture(cz.main, [])
+        pv.assert_called_once_with("user@example.com", interactive=True)
+        self.assertIn("12. Pivote", out)
+        self.assertIn("13. Salir", out)
+
+
+class TestNewMenuNumbering(_NewModulesBase):
+    def test_labels(self):
+        labels = dict(cz.MENU_OPTIONS)
+        self.assertEqual(labels["9"], "PhoneInfoga")
+        self.assertEqual(labels["10"], "User Scanner (Email / Usuario)")
+        self.assertTrue(labels["11"].startswith("Ignorant"))
+        self.assertTrue(labels["12"].startswith("Pivote"))
+        self.assertEqual(labels["13"], "Salir")
+        self.assertEqual([k for k, _ in cz.MENU_OPTIONS], [str(i) for i in range(1, 14)])

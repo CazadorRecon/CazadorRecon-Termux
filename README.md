@@ -85,13 +85,17 @@ python cazadorrecon.py --phone +12025550123   # info de un telefono sin abrir el
 python cazadorrecon.py --phoneinfoga +12025550123   # escaneo con PhoneInfoga
 python cazadorrecon.py --telegram telegram          # Telegram OSINT (usuario, @usuario o https://t.me/usuario)
 python cazadorrecon.py --whatsapp +12025550123      # WhatsApp OSINT (datos del numero y enlaces wa.me)
-# Si omites el "+" (ej. 12025550123), se agrega automaticamente en --phone, --whatsapp y --phoneinfoga.
+# Si omites el "+" (ej. 12025550123), se agrega automaticamente en --phone, --whatsapp, --phoneinfoga y --ignorant.
+python cazadorrecon.py --user-scanner-email user@example.com --no-open   # User Scanner por correo (PDF)
+python cazadorrecon.py --user-scanner-user octocat --no-open            # User Scanner por usuario (PDF)
+python cazadorrecon.py --ignorant 12025550123 --no-open                # Ignorant: telefono en Amazon/Instagram/Snapchat (PDF)
+python cazadorrecon.py --pivot user@example.com --no-open              # Pivote correo -> usuario + Gravatar (PDF)
 python cazadorrecon.py --anim                       # muestra la animacion de inicio una vez y sale
 python cazadorrecon.py --no-anim                    # abre el menu sin la animacion de inicio
 python cazadorrecon.py --version
 python cazadorrecon.py --help
 python cazadorrecon.py --no-auto-install   # no instala herramientas faltantes automaticamente
-python cazadorrecon.py --no-open           # no abre automaticamente el PDF de Sherlock o Holehe
+python cazadorrecon.py --no-open           # no abre automaticamente el reporte PDF
 ```
 
 En el menu interactivo, `Ctrl+C` o el fin de la entrada (EOF) cierran el programa limpiamente.
@@ -109,9 +113,12 @@ En el menu interactivo, `Ctrl+C` o el fin de la entrada (EOF) cierran el program
 | 7 | Web Downloader (HTTrack) | Se instala solo si falta (`httrack`) | `results/websites/` |
 | 8 | Info de Telefono | Integrado (`phonenumbers`, se instala solo si falta) | `results/phone/` |
 | 9 | PhoneInfoga | Se instala solo si falta (descarga a `bin/`) | `results/phoneinfoga/` |
-| 10 | Salir | - | - |
+| 10 | User Scanner (Email / Usuario) | Se instala solo si falta (`user-scanner`) | `results/user_scanner/<objetivo>_<email\|username>_<fecha>.txt`, `.json` y reporte `.pdf` |
+| 11 | Ignorant (Telefono en IG/Snap/Amazon) | Se instala solo si falta (`ignorant`, `phonenumbers`) | `results/ignorant/<digitos>_<fecha>.txt` y reporte `.pdf` |
+| 12 | Pivote Correo -> Usuario (+ Gravatar) | Integrado (solo biblioteca estandar) | `results/pivot/<email>_<fecha>.txt` y reporte `.pdf` |
+| 13 | Salir | - | - |
 
-> Nota: en v21.0 se agrego Holehe como opcion 3, por lo que las opciones 3-8 anteriores se desplazaron un lugar. Despues se agrego PhoneInfoga como opcion 9 y Salir paso a 10.
+> Nota: en v21.0 se agrego Holehe como opcion 3, por lo que las opciones 3-8 anteriores se desplazaron un lugar. Despues se agrego PhoneInfoga como opcion 9 y Salir paso a 10. Luego se agregaron User Scanner (10), Ignorant (11) y Pivote Correo -> Usuario (12), y Salir paso a 13; las opciones 1-9 no cambiaron.
 
 ## Pruebas
 
@@ -178,6 +185,34 @@ Cuando Holehe termina correctamente, CazadorRecon guarda su salida en `results/h
 - Si Holehe termina con error no se guarda nada. Si falla la generacion del PDF se muestra un aviso `[!]` y el `.txt` se conserva.
 - La apertura automatica sigue las mismas reglas que en Sherlock (`--no-open`, `CAZADOR_NO_OPEN=1`, solo en terminal interactiva, `termux-open` / `xdg-open` / `open`).
 
+## User Scanner (opcion 10, `--user-scanner-email`, `--user-scanner-user`)
+
+[user-scanner](https://github.com/kaifcodec/user-scanner) busca un **correo** (unos 220 modulos) o un **usuario** (unos 2550 modulos) y se instala solo la primera vez (`pip install user-scanner`). La opcion 10 pregunta si buscar por email (1) o usuario (2).
+
+- Se ejecuta como `user-scanner -e <correo>` o `-u <usuario>` con `--all -v -f json -o <archivo>.json`, con la entrada estandar cerrada para que la comprobacion de actualizaciones no pida respuesta. Los correos y usuarios se validan antes (se rechazan espacios, opciones y caracteres de shell).
+- Los sitios "loud", que pueden avisar al objetivo (por ejemplo con un correo de restablecimiento), se omiten automaticamente porque la entrada no es interactiva; aparecen como `Skipped`.
+- Guarda `results/user_scanner/<objetivo>_<modo>_<fecha>.txt` (salida + resumen), el `.json` original y el reporte `.pdf` al lado. El PDF muestra conteos, primero los encontrados con sus datos y enlaces, luego errores/limites/omitidos con el motivo, y al final los no encontrados en columnas. Si el JSON falta, se analiza la salida de pantalla.
+- Muestra `[+] PDF guardado en: ...` y lo abre con las mismas reglas que Sherlock/Holehe (`--no-open`, `CAZADOR_NO_OPEN`, solo terminal interactiva).
+- Limitaciones: user-scanner 1.5.2.7 requiere `httpx<0.29`, por lo que pip puede bajar `httpx` 0.29 a 0.28.1 (en las pruebas `pip check` no reporto conflictos). Muchos sitios responden 403 o bloquean sin proxies y quedan como error (resultado desconocido). Un "encontrado" no garantiza que la cuenta sea de la misma persona; en modo correo algunos sitios pueden dar falsos positivos.
+
+## Ignorant (opcion 11, `--ignorant`)
+
+[ignorant](https://github.com/megadose/ignorant) revisa si un telefono esta usado en **Amazon, Instagram y Snapchat**.
+
+- Acepta el numero con o sin `+` (se agrega solo, igual que en Info de Telefono). Con `phonenumbers` se separa en codigo de pais y numero nacional, y se llama `ignorant --no-color --no-clear <codigo> <nacional>` con solo digitos (con `+1` ignorant mostraria `++1` y Snapchat no reconoceria el codigo).
+- Guarda `results/ignorant/<digitos>_<fecha>.txt` y el reporte `.pdf` con el estado de cada sitio: Encontrado `[+]`, No usado `[-]`, Limite o error `[x]`.
+- Limitaciones: Instagram y Snapchat suelen limitar las consultas sin proxies; `[x]` significa resultado desconocido. ignorant 1.2 comprueba su version en PyPI al iniciar y, si hay una nueva, intenta actualizarse solo con pip. Solo revisa 3 sitios.
+
+## Pivote Correo -> Usuario (opcion 12, `--pivot`)
+
+No necesita instalar nada (solo biblioteca estandar).
+
+- Valida el correo y genera usuarios candidatos desde la parte local: la parte local sin el alias `+etiqueta`, sin separadores (`john.doe` -> `johndoe`, `john_doe`) y sin digitos finales (`maria.lopez1993` -> `maria.lopez`, `marialopez`). Se eliminan duplicados, se descartan los de menos de 3 caracteres y se muestran como maximo 8.
+- Consulta el perfil **publico** de Gravatar (`https://en.gravatar.com/<sha256>.json`, hash SHA-256 del correo en minusculas). Si existe, muestra nombre, usuario preferido, perfil, descripcion, foto (solo la URL) y cuentas enlazadas; el usuario preferido y los usuarios de esas cuentas se agregan a los candidatos. Un 404 (sin perfil publico) o un error de red se informan sin fallar. Gravatar puede devolver un perfil generado con nombre tipo `g2-<hash>`; ese nombre se muestra pero no se usa como candidato.
+- Genera enlaces directos a Instagram, Facebook, TikTok, X, GitHub y Telegram para cada candidato y guarda `results/pivot/<email>_<fecha>.txt` y `.pdf` (enlaces clicables, apertura automatica con las mismas reglas).
+- En el menu, al terminar ofrece buscar un candidato con Sherlock, Maigret o User Scanner (usuario); Enter omite. Con `--pivot` no pregunta.
+- Los candidatos son hipotesis: verifica cada perfil antes de atribuirlo a una persona.
+
 ## Otras herramientas recomendadas
 
 
@@ -187,9 +222,8 @@ pip install theHarvester
 ```
 
 ### Ignorant
-```bash
-pip install ignorant
-```
+
+Ya integrado como opcion 11 (se instala solo si falta).
 
 ### SocialScan
 ```bash

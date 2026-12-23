@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 CazadorRecon v21.0 - Kit OSINT para Termux y Linux
-Sherlock, Maigret, Holehe, WhatsApp, Telegram, TikTok, HTTrack, Info de Telefono
+Sherlock, Maigret, Holehe, WhatsApp, Telegram, TikTok, HTTrack, Info de Telefono, PhoneInfoga,
+User Scanner, Ignorant, Pivote Correo -> Usuario
 """
 
 import argparse
@@ -22,6 +23,7 @@ RESULT_DIR = Path(os.environ.get("CAZADOR_RESULTS_DIR") or (SCRIPT_DIR / "result
 RESULT_FOLDERS = [
     "sherlock", "maigret", "holehe", "whatsapp", "telegram",
     "tiktok", "websites", "phone", "phoneinfoga",
+    "user_scanner", "ignorant", "pivot",
 ]
 
 # Binarios descargados por CazadorRecon (p. ej. PhoneInfoga).
@@ -1495,7 +1497,10 @@ MENU_OPTIONS = [
     ("7", "Web Downloader (HTTrack)"),
     ("8", "Info de Telefono"),
     ("9", "PhoneInfoga"),
-    ("10", "Salir"),
+    ("10", "User Scanner (Email / Usuario)"),
+    ("11", "Ignorant (Telefono en IG/Snap/Amazon)"),
+    ("12", "Pivote Correo -> Usuario (+ Gravatar)"),
+    ("13", "Salir"),
 ]
 
 
@@ -1510,7 +1515,7 @@ def text_menu():
     print(f"\nCazadorRecon v{VERSION} | Kit OSINT\n")
     while True:
         print_menu()
-        choice = input("\nOpcion (1-10): ").strip()
+        choice = input("\nOpcion (1-13): ").strip()
 
         if choice == "1":
             username_search("sherlock", input("Username: "))
@@ -1531,10 +1536,16 @@ def text_menu():
         elif choice == "9":
             run_phoneinfoga()
         elif choice == "10":
+            user_scanner_menu()
+        elif choice == "11":
+            ignorant_lookup(input("Telefono (ej. +12025550123 o 12025550123): "))
+        elif choice == "12":
+            email_pivot(input("Email: "), interactive=True)
+        elif choice == "13":
             print("Finalizado.")
             return 0
         else:
-            print("[!] Opcion no valida. Elige un numero del 1 al 10.")
+            print("[!] Opcion no valida. Elige un numero del 1 al 13.")
         print()
 
 
@@ -2250,6 +2261,1053 @@ def export_holehe_pdf(txt_path, email, open_pdf=True):
     return pdf_path
 
 # ---------------------------------------------------------------------------
+# Validacion de correo y usuario (compartida por User Scanner y el pivote)
+# ---------------------------------------------------------------------------
+
+# Correo: parte local ASCII habitual, '@' y dominio con al menos un punto y TLD alfabetico.
+_EMAIL_LOCAL_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+/=?^_\x60{|}~.-]{1,64}$")
+_EMAIL_DOMAIN_RE = re.compile(
+    r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$"
+)
+# Usuario: letras, numeros, punto, guion y guion bajo (1-64). Nunca empieza con '-'.
+USERNAME_RE = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$")
+
+
+def normalize_email_arg(email):
+    """Devuelve el correo limpio si es valido, o None (rechaza opciones, espacios y caracteres de shell)."""
+    raw = (email or "").strip()
+    if not raw or len(raw) > 254 or raw.startswith("-") or raw.count("@") != 1:
+        return None
+    local, domain = raw.split("@", 1)
+    if not _EMAIL_LOCAL_RE.match(local) or local.startswith(".") or local.endswith(".") or ".." in local:
+        return None
+    if not _EMAIL_DOMAIN_RE.match(domain):
+        return None
+    return raw
+
+
+def normalize_username_arg(username):
+    """Devuelve el usuario limpio (sin '@' inicial) si es valido, o None."""
+    raw = (username or "").strip()
+    if raw.startswith("@"):
+        raw = raw[1:].strip()
+    if not raw or not USERNAME_RE.match(raw):
+        return None
+    return raw
+
+
+def safe_http_url(value):
+    """Devuelve la URL si es http(s) sin espacios ni caracteres de control; si no, None."""
+    value = str(value or "").strip()
+    if not re.match(r"^https?://[^\s]+$", value, re.IGNORECASE):
+        return None
+    if any(ord(c) < 32 or ord(c) == 127 for c in value) or any(c in value for c in "\"'<>"):
+        return None
+    return value
+
+
+def _url_host(url):
+    m = re.match(r"^https?://([^/?#:]+)", url or "", re.IGNORECASE)
+    return m.group(1).lower() if m else ""
+
+
+# ---------------------------------------------------------------------------
+# User Scanner (user-scanner: correo y usuario)
+# ---------------------------------------------------------------------------
+
+TOOLS["user-scanner"] = "pip install user-scanner"
+PIP_PACKAGES["user-scanner"] = "user-scanner"
+
+USER_SCANNER_TIMEOUT = 900  # segundos; el escaneo de usuario revisa ~2500 sitios
+
+_US_FOUND = {"found", "registered"}
+_US_NOT_FOUND = {"not found", "not registered"}
+_US_SKIPPED = {"skipped"}
+# Linea de resultado en pantalla: [✔] Sitio [url] (objetivo): Found
+_US_TEXT_RESULT = re.compile(
+    r"^\s*\[\s*([✔✘!✗✓~+\-xX])\s*\]\s*(.+?)\s*(?:\[(https?://[^\]]*)\])?\s*\(([^()]*)\)\s*:\s*(.*)$"
+)
+_US_TEXT_DETAIL = re.compile(r"^\s*[├└]──\s*(.*)$")
+
+
+def parse_user_scanner_json(data):
+    """
+    Clasifica la lista JSON de user-scanner 1.5.x (-f json --all).
+    Devuelve dict con "found", "not_found", "errors" (incluye omitidos) como listas de
+    dicts {site, url, status, reason, details, category}.
+    """
+    found, not_found, errors = [], [], []
+    if not isinstance(data, list):
+        raise ValueError("el JSON de user-scanner no es una lista")
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        status = str(item.get("status") or "").strip()
+        details = []
+        extra = item.get("extra")
+        if isinstance(extra, dict):
+            for key, value in extra.items():
+                if value in (None, "", [], {}):
+                    continue
+                if isinstance(value, (list, tuple)):
+                    value = ", ".join(str(v) for v in value)
+                details.append(f"{key}: {value}")
+        entry = {
+            "site": str(item.get("site_name") or "?").strip(),
+            "url": str(item.get("url") or "").strip(),
+            "status": status,
+            "reason": str(item.get("reason") or "").strip(),
+            "details": details,
+            "category": str(item.get("category") or "").strip(),
+        }
+        low = status.lower()
+        if low in _US_FOUND:
+            found.append(entry)
+        elif low in _US_NOT_FOUND:
+            not_found.append(entry)
+        else:
+            errors.append(entry)
+    return {"found": found, "not_found": not_found, "errors": errors}
+
+
+def parse_user_scanner_text(text):
+    """
+    Respaldo: clasifica la salida de pantalla de user-scanner (--all -v).
+    Marcas: [✔] encontrado/registrado, [✘] no encontrado, [!] error, [~] omitido.
+    Quita ANSI y une lineas partidas por el ancho de la terminal.
+    """
+    text = strip_ansi(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    found, not_found, errors = [], [], []
+    current = None
+    pending_detail = False
+    open_reason = False
+    raw_lines = text.split("\n")
+    lines = []
+    i = 0
+    while i < len(raw_lines):
+        line = raw_lines[i].rstrip()
+        # La terminal parte lineas largas: une continuaciones de una linea de resultado.
+        while (re.match(r"^\s*\[\s*[✔✘!✗✓~+\-xX]\s*\]", line)
+               and not _US_TEXT_RESULT.match(line) and i + 1 < len(raw_lines)
+               and raw_lines[i + 1].strip() and not re.match(r"^\s*(\[|==|[├└])", raw_lines[i + 1])):
+            i += 1
+            line = line.rstrip() + raw_lines[i].strip()
+        lines.append(line)
+        i += 1
+    for line in lines:
+        if not line.strip():
+            pending_detail = False
+            continue
+        m = _US_TEXT_RESULT.match(line)
+        if m:
+            mark, site, url, _target, status = m.groups()
+            status = status.strip()
+            reason = ""
+            if "(" in status:
+                # "Error (motivo)"; el motivo puede seguir en la linea siguiente si la terminal lo parte.
+                status, reason = status.split("(", 1)
+                status = status.strip()
+                reason = reason.strip()
+                if reason.endswith(")") and reason.count(")") > reason.count("("):
+                    reason = reason[:-1].strip()
+                else:
+                    open_reason = True
+            else:
+                open_reason = False
+            current = {"site": site.strip(), "url": (url or "").strip(), "status": status,
+                       "reason": reason, "details": [], "category": ""}
+            low = status.lower()
+            if mark in "✔✓+" or low in _US_FOUND:
+                found.append(current)
+            elif mark in "✘✗-" or low in _US_NOT_FOUND:
+                not_found.append(current)
+            else:
+                errors.append(current)
+            pending_detail = False
+            continue
+        if current is not None and open_reason:
+            reason_part = line.strip()
+            closed = reason_part.endswith(")") and reason_part.count(")") > reason_part.count("(")
+            current["reason"] = (current["reason"] + " " + (reason_part[:-1] if closed else reason_part)).strip()
+            open_reason = not closed
+            continue
+        if re.match(r"^\s*\[", line):
+            current = None  # p. ej. "[i] Scan complete." o errores generales
+            pending_detail = False
+            continue
+        if current is None:
+            continue
+        d = _US_TEXT_DETAIL.match(line)
+        if d:
+            current["details"].append(d.group(1).strip())
+            pending_detail = True
+        elif pending_detail and current["details"]:
+            current["details"][-1] += line.strip()  # continuacion de una linea partida
+        elif current["reason"] or current["status"].lower() == "error":
+            current["reason"] = (current["reason"] + " " + line.strip()).strip()
+    return {"found": found, "not_found": not_found, "errors": errors}
+
+
+def _pdf_open_after(pdf_path, open_pdf):
+    if open_pdf and _auto_open_allowed():
+        try:
+            opener = open_file_default(pdf_path)
+        except Exception as e:
+            print(f"[!] No se pudo abrir el PDF: {e}")
+            opener = None
+        if opener:
+            print(f"[+] Abriendo PDF con {opener}...")
+
+
+def _report_pdf_header(doc, title, subtitle, meta_lines, counts, colors):
+    """Encabezado comun de los reportes nuevos. Devuelve (y, header_next)."""
+    dark = (0.10, 0.14, 0.20)
+    accent = (0.85, 0.45, 0.10)
+    gray = (0.40, 0.40, 0.40)
+    left = PDF_MARGIN
+    right = PDF_PAGE_W - PDF_MARGIN
+    usable = right - left
+    top = PDF_PAGE_H
+    doc.rect(0, top - 78, PDF_PAGE_W, 78, dark)
+    doc.rect(0, top - 82, PDF_PAGE_W, 4, accent)
+    doc.text(left, top - 36, title, 18, bold=True, color=(1, 1, 1))
+    doc.text(left, top - 60, _wrap_text(pdf_safe_text(subtitle), 12, usable)[0], 12, color=(0.92, 0.92, 0.92))
+    y = top - 104
+    for line in meta_lines:
+        doc.text(left, y, _wrap_text(pdf_safe_text(line), 10, usable)[0], 10, color=gray)
+        y -= 16
+    y -= 2
+    x = left
+    for label, color in counts:
+        w = pdf_text_width(label, 10, True)
+        if x + w > right:
+            x = left
+            y -= 14
+        doc.text(x, y, label, 10, bold=True, color=color)
+        x += w + 20
+    y -= 10
+    doc.line(left, y, right, y, accent, 1.0)
+    y -= 24
+
+    def header_next():
+        t = PDF_PAGE_H
+        doc.rect(0, t - 34, PDF_PAGE_W, 34, dark)
+        doc.rect(0, t - 37, PDF_PAGE_W, 3, accent)
+        doc.text(left, t - 22, _wrap_text(pdf_safe_text(f"{title} - {subtitle}"), 11, usable, True)[0],
+                 11, bold=True, color=(1, 1, 1))
+        return t - 37 - 24
+
+    return y, header_next
+
+
+def _report_pdf_footer(doc):
+    gray = (0.40, 0.40, 0.40)
+    left = PDF_MARGIN
+    right = PDF_PAGE_W - PDF_MARGIN
+    total_pages = len(doc.pages)
+    for i in range(total_pages):
+        doc.line(left, PDF_FOOTER_Y + 12, right, PDF_FOOTER_Y + 12, (0.75, 0.75, 0.75), 0.5, page=i)
+        doc.text(left, PDF_FOOTER_Y, f"CazadorRecon v{VERSION}", 8, color=gray, page=i)
+        label = f"Pagina {i + 1} de {total_pages}"
+        doc.text(right - pdf_text_width(label, 8), PDF_FOOTER_Y, label, 8, color=gray, page=i)
+
+
+def _pdf_link_text(doc, x, y, text, size, uri, link_color=(0.05, 0.30, 0.70), plain=(0, 0, 0)):
+    """Escribe texto y, si uri es valida, lo convierte en enlace. Devuelve el ancho."""
+    safe = pdf_safe_text(text)
+    w = pdf_text_width(safe, size)
+    doc.text(x, y, safe, size, color=link_color if uri else plain)
+    if uri:
+        doc.line(x, y - 1.5, x + w, y - 1.5, link_color, 0.4)
+        doc.link((x, y - 3, x + w, y + size), uri)
+    return w
+
+
+class _ReportLayout:
+    """Ayudas de maquetacion para los reportes PDF nuevos (secciones, listas, columnas)."""
+
+    def __init__(self, doc, header_next):
+        self.doc = doc
+        self.header_next = header_next
+        self.left = PDF_MARGIN
+        self.right = PDF_PAGE_W - PDF_MARGIN
+        self.usable = self.right - self.left
+        self.gray = (0.40, 0.40, 0.40)
+
+    def ensure(self, y, need):
+        if y - need < PDF_BOTTOM:
+            self.doc.new_page()
+            return self.header_next()
+        return y
+
+    def section(self, y, title, color):
+        y = self.ensure(y, 40)
+        self.doc.text(self.left, y, title, 12, bold=True, color=color)
+        y -= 5
+        self.doc.line(self.left, y, self.right, y, color, 0.6)
+        return y - 16
+
+    def paragraph(self, y, text, size=9, color=None, indent=0):
+        for part in _wrap_text(pdf_safe_text(text), size, self.usable - indent):
+            y = self.ensure(y, size + 4)
+            self.doc.text(self.left + indent, y, part, size, color=color or self.gray)
+            y -= size + 4
+        return y
+
+    def link_line(self, y, label, url, size=9, indent=0):
+        """'<label> <url>' con la URL como enlace si es http(s)."""
+        uri = safe_http_url(url)
+        prefix = f"{label} " if label else ""
+        prefix_w = pdf_text_width(pdf_safe_text(prefix), size)
+        parts = _wrap_text(pdf_safe_text(url), size, self.usable - indent - prefix_w)
+        for i, part in enumerate(parts):
+            y = self.ensure(y, size + 4)
+            x = self.left + indent
+            if i == 0 and prefix:
+                self.doc.text(x, y, pdf_safe_text(prefix), size, color=self.gray)
+            if i == 0 and len(parts) == 1:
+                _pdf_link_text(self.doc, x + prefix_w, y, part, size, uri)
+            else:
+                self.doc.text(x + prefix_w, y, part, size, color=(0.05, 0.30, 0.70) if uri else (0, 0, 0))
+                if uri:
+                    w = pdf_text_width(part, size)
+                    self.doc.link((x + prefix_w, y - 3, x + prefix_w + w, y + size), uri)
+            y -= size + 4
+        return y
+
+    def columns(self, y, items, size=8):
+        """Lista compacta en columnas; items son (texto, uri)."""
+        if not items:
+            return y
+        line_h = size + 4
+        longest = max(pdf_text_width(pdf_safe_text(t), size) for t, _ in items)
+        cols = 4
+        while cols > 1 and longest + 6 > self.usable / cols:
+            cols -= 1
+        col_w = self.usable / cols
+        rows = (len(items) + cols - 1) // cols
+        for row in range(rows):
+            tall = 1
+            cells = []
+            for col in range(cols):
+                i = col * rows + row
+                if i < len(items):
+                    parts = _wrap_text(pdf_safe_text(items[i][0]), size, col_w - 6)
+                    tall = max(tall, len(parts))
+                    cells.append((col, items[i], parts))
+            y = self.ensure(y, line_h * tall)
+            for col, (text, uri), parts in cells:
+                x = self.left + col * col_w
+                if len(parts) == 1:
+                    _pdf_link_text(self.doc, x, y, text, size, uri, plain=self.gray)
+                else:
+                    for k, part in enumerate(parts):
+                        self.doc.text(x, y - k * line_h, part, size, color=self.gray)
+            y -= line_h * tall
+        return y
+
+
+def _entry_uri(entry):
+    uri = safe_http_url(entry.get("url"))
+    if uri:
+        return uri
+    return domain_url(entry.get("site", ""))
+
+
+def write_user_scanner_pdf(path, target, mode, results, generated_at=None):
+    """PDF 1.4 (sin dependencias) con los resultados de user-scanner."""
+    path = Path(path)
+    found = list(results.get("found") or [])
+    not_found = list(results.get("not_found") or [])
+    errors = list(results.get("errors") or [])
+    total = len(found) + len(not_found) + len(errors)
+    generated_at = generated_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    mode_label = "Email" if mode == "email" else "Usuario"
+    green = (0.05, 0.45, 0.18)
+    red = (0.70, 0.15, 0.10)
+    gray = (0.40, 0.40, 0.40)
+
+    doc = _PdfDoc()
+    counts = [
+        (f"Encontrados: {len(found)}", green),
+        (f"No encontrados: {len(not_found)}", (0, 0, 0)),
+        (f"Error u omitidos: {len(errors)}", red if errors else (0, 0, 0)),
+        (f"Total: {total}", (0, 0, 0)),
+    ]
+    y, header_next = _report_pdf_header(
+        doc, f"CazadorRecon v{VERSION} - Reporte User Scanner", f"{mode_label}: {target}",
+        [f"Fecha: {generated_at}", "Herramienta: user-scanner (los sitios 'loud', que pueden avisar al objetivo, se omiten)"],
+        counts, None)
+    lay = _ReportLayout(doc, header_next)
+
+    def entries(y, items, size=10, show_reason=False):
+        line_h = size + 4
+        for idx, e in enumerate(items, start=1):
+            prefix = f"{idx}. "
+            pw = pdf_text_width(prefix, size)
+            y = lay.ensure(y, line_h)
+            doc.text(lay.left, y, prefix, size, color=gray)
+            x = lay.left + pw
+            uri = _entry_uri(e)
+            label = e["site"]
+            host = _url_host(uri) if uri else ""
+            w = _pdf_link_text(doc, x, y, label, size, uri)
+            tail = []
+            if uri and host and host.replace("www.", "") not in label.lower().replace(" ", ""):
+                tail.append(host)
+            if e.get("status"):
+                tail.append(e["status"])
+            if show_reason and e.get("reason"):
+                tail.append(e["reason"])
+            if tail:
+                rest = "   " + " | ".join(tail)
+                doc.text(x + w, y, _wrap_text(pdf_safe_text(rest), size, max(lay.right - x - w, 40))[0],
+                         size, color=gray)
+            y -= line_h
+            for d in e.get("details") or []:
+                durl = safe_http_url(d.split(": ", 1)[1]) if ": " in d else None
+                if durl:
+                    key = d.split(": ", 1)[0]
+                    y = lay.link_line(y, f"    {key}:", durl, size=8, indent=pw)
+                else:
+                    y = lay.paragraph(y, d, size=8, indent=pw + 10)
+            y -= 2
+        return y
+
+    y = lay.section(y, f"Sitios encontrados ({len(found)})", green)
+    if found:
+        y = entries(y, found)
+    else:
+        y = lay.paragraph(y, "No se encontraron cuentas registradas.", size=10, color=(0, 0, 0))
+    y -= 12
+
+    if errors:
+        y = lay.section(y, f"Error, limite u omitidos ({len(errors)})", red)
+        y = entries(y, errors, size=9, show_reason=True)
+        y = lay.paragraph(y, "Estos sitios no pudieron comprobarse (bloqueo, limite de peticiones, error) "
+                             "o se omitieron; el resultado es desconocido.")
+        y -= 12
+
+    y = lay.section(y, f"Sitios no encontrados ({len(not_found)})", gray)
+    if not_found:
+        y = lay.columns(y, [(e["site"], _entry_uri(e)) for e in not_found])
+    else:
+        y = lay.paragraph(y, "(ninguno)")
+
+    _report_pdf_footer(doc)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(doc.build(title=f"CazadorRecon v{VERSION} - Reporte User Scanner - {target}"))
+    return path
+
+
+def user_scanner_lookup(target, mode="email", open_pdf=True):
+    """
+    User Scanner: busca un correo (mode="email") o un usuario (mode="username").
+    Guarda results/user_scanner/<objetivo>_<modo>_<fecha>.txt (+ .json crudo) y el PDF.
+    """
+    import json
+
+    if mode not in ("email", "username"):
+        print(f"[!] Modo no valido para user-scanner: {mode}")
+        return False
+    if mode == "email":
+        clean = normalize_email_arg(target)
+        if clean is None:
+            print(f"[!] Correo no valido: '{_clean_text((target or '').strip(), 60)}'. Ejemplo: user@example.com")
+            return False
+    else:
+        clean = normalize_username_arg(target)
+        if clean is None:
+            print(f"[!] Usuario no valido: '{_clean_text((target or '').strip(), 60)}'. "
+                  "Usa letras, numeros, punto, guion o guion bajo.")
+            return False
+
+    binary = ensure_tool("user-scanner")
+    if not binary:
+        return False
+    out_dir = ensure_results_dir("user_scanner")
+    stem = f"{sanitize_filename(clean, mode)}_{mode}_{timestamp()}"
+    json_path = out_dir / f"{stem}.json"
+    flag = "-e" if mode == "email" else "-u"
+    cmd = [binary, flag, clean, "--all", "-v", "-f", "json", "-o", str(json_path)]
+    print(f"\n[+] Ejecutando user-scanner ({'email' if mode == 'email' else 'usuario'}) para: {clean}", flush=True)
+    print("[i] Puede tardar varios minutos. Los sitios 'loud' (que pueden avisar al objetivo) se omiten.", flush=True)
+    try:
+        # stdin cerrado: evita que la comprobacion de actualizaciones o los avisos 'loud' pidan respuesta.
+        result = subprocess.run(cmd, check=False, cwd=str(out_dir), capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                                timeout=USER_SCANNER_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        print(f"[!] user-scanner supero el tiempo maximo ({USER_SCANNER_TIMEOUT} s).")
+        return False
+    except OSError as e:
+        print(f"[!] No se pudo ejecutar user-scanner: {e}")
+        return False
+    output = strip_ansi((result.stdout or "") + (result.stderr or ""))
+    if output:
+        print(output, end="" if output.endswith("\n") else "\n")
+
+    results = None
+    if json_path.is_file():
+        try:
+            results = parse_user_scanner_json(json.loads(json_path.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as e:
+            print(f"[i] No se pudo leer el JSON de user-scanner ({e}); se analiza la salida de pantalla.")
+    if results is None:
+        results = parse_user_scanner_text(output)
+    parsed_any = any(results[k] for k in ("found", "not_found", "errors"))
+    if result.returncode != 0 and not parsed_any:
+        return report_result("user-scanner", result.returncode)
+
+    txt_path = out_dir / f"{stem}.txt"
+    summary = [
+        "",
+        "=== Resumen CazadorRecon ===",
+        f"Objetivo: {clean} ({mode})",
+        f"Encontrados: {len(results['found'])}",
+        f"No encontrados: {len(results['not_found'])}",
+        f"Error u omitidos: {len(results['errors'])}",
+        "",
+        "[Encontrados]",
+    ]
+    for e in results["found"]:
+        summary.append(f"[+] {e['site']} {e['url']}".rstrip())
+        summary += [f"      {d}" for d in e["details"]]
+    summary.append("[Error u omitidos]")
+    for e in results["errors"]:
+        summary.append(f"[!] {e['site']} {e['url']} - {e['status']}{': ' + e['reason'] if e['reason'] else ''}".rstrip())
+    summary.append("[No encontrados]")
+    summary.append(", ".join(e["site"] for e in results["not_found"]) or "(ninguno)")
+    txt_path.write_text(output.rstrip("\n") + "\n" + "\n".join(summary) + "\n", encoding="utf-8")
+    ok = report_result("user-scanner", 0, txt_path)
+    try:
+        pdf_path = txt_path.with_suffix(".pdf")
+        write_user_scanner_pdf(pdf_path, clean, mode, results)
+    except Exception as e:
+        print(f"[!] No se pudo generar el PDF de user-scanner: {e}. El archivo .txt se conserva.")
+        return ok
+    print(f"[+] PDF guardado en: {pdf_path} ({len(results['found'])} sitio(s) encontrado(s))")
+    _pdf_open_after(pdf_path, open_pdf)
+    return ok
+
+
+def user_scanner_menu():
+    """Opcion 10 del menu: pregunta correo o usuario."""
+    print("User Scanner: 1) Email   2) Usuario   (Enter = volver)")
+    choice = input("Buscar por (1/2): ").strip()
+    if choice == "1":
+        return user_scanner_lookup(input("Email: "), mode="email")
+    if choice == "2":
+        return user_scanner_lookup(input("Username: "), mode="username")
+    if choice:
+        print("[!] Opcion no valida.")
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Ignorant (telefono en Amazon, Instagram y Snapchat)
+# ---------------------------------------------------------------------------
+
+TOOLS["ignorant"] = "pip install ignorant"
+PIP_PACKAGES["ignorant"] = "ignorant"
+
+_IGNORANT_RESULT = re.compile(r"^\[\s*([+\-xX])\s*\]\s*(\S+)\s*$")
+_IGNORANT_LEGEND = re.compile(r"phone\s+number\s+used|phone\s+number\s+not\s+used|rate\s*limit", re.IGNORECASE)
+_IGNORANT_CHECKED = re.compile(r"(\d+)\s+websites?\s+checked", re.IGNORECASE)
+IGNORANT_SITE_NAMES = {"amazon.com": "Amazon", "instagram.com": "Instagram", "snapchat.com": "Snapchat"}
+
+
+def split_phone_for_ignorant(phone):
+    """
+    Normaliza el telefono (agrega '+' si falta) y lo separa con phonenumbers en
+    (codigo_pais, numero_nacional) como digitos sin '+', que es lo que espera ignorant.
+    Devuelve (numero_normalizado, cc, nacional) o None si no es valido.
+    """
+    raw = (phone or "").strip()
+    number = normalize_phone_arg(raw)
+    if number is None:
+        print(f"[!] Numero no valido: '{_clean_text(raw, 60)}'.")
+        print("[i] Usa el codigo de pais y solo digitos, por ejemplo: +12025550123 o 12025550123")
+        return None
+    phonenumbers = ensure_python_package("phonenumbers")
+    if phonenumbers is None:
+        return None
+    try:
+        parsed = phonenumbers.parse(number, None)
+    except phonenumbers.NumberParseException as e:
+        print(f"[!] Numero no valido: '{_clean_text(raw, 60)}' ({e}).")
+        return None
+    cc = str(parsed.country_code or "")
+    national = str(parsed.national_number or "")
+    if not cc.isdigit() or not national.isdigit():
+        print(f"[!] No se pudo separar el codigo de pais de '{_clean_text(raw, 60)}'.")
+        return None
+    if not phonenumbers.is_valid_number(parsed):
+        print("[i] Aviso: phonenumbers no considera valido este numero; se revisa de todos modos.")
+    _note_added_plus(raw, number)
+    return number, cc, national
+
+
+def parse_ignorant_output(text):
+    """
+    Analiza la salida de ignorant 1.2 (--no-color --no-clear).
+    Devuelve {"sites": [{"domain", "status"}...], "checked": int|None} con status
+    "found" ([+]), "not_used" ([-]) o "rate_limit" ([x]). Ignora leyenda y creditos.
+    """
+    text = strip_ansi(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    sites = []
+    checked = None
+    seen = set()
+    for raw in text.split("\n"):
+        line = raw.strip()
+        m_checked = _IGNORANT_CHECKED.search(line)
+        if m_checked and checked is None:
+            checked = int(m_checked.group(1))
+            continue
+        m = _IGNORANT_RESULT.match(line)
+        if not m:
+            continue
+        mark, domain = m.group(1), m.group(2).strip().rstrip(",;")
+        if _IGNORANT_LEGEND.search(line) or domain.lower() in seen:
+            continue
+        seen.add(domain.lower())
+        status = "found" if mark == "+" else ("not_used" if mark == "-" else "rate_limit")
+        sites.append({"domain": domain, "status": status})
+    return {"sites": sites, "checked": checked}
+
+
+IGNORANT_STATUS_ES = {"found": "Encontrado [+]", "not_used": "No usado [-]", "rate_limit": "Limite o error [x]"}
+
+
+def write_ignorant_pdf(path, number, cc, national, results, generated_at=None):
+    """PDF 1.4 (sin dependencias) con los resultados de ignorant."""
+    path = Path(path)
+    sites = list(results.get("sites") or [])
+    found = [s for s in sites if s["status"] == "found"]
+    not_used = [s for s in sites if s["status"] == "not_used"]
+    limited = [s for s in sites if s["status"] == "rate_limit"]
+    checked = results.get("checked")
+    if not isinstance(checked, int) or checked < len(sites):
+        checked = len(sites)
+    generated_at = generated_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    green = (0.05, 0.45, 0.18)
+    red = (0.70, 0.15, 0.10)
+    gray = (0.40, 0.40, 0.40)
+
+    doc = _PdfDoc()
+    counts = [
+        (f"Encontrado [+]: {len(found)}", green),
+        (f"No usado [-]: {len(not_used)}", (0, 0, 0)),
+        (f"Limite o error [x]: {len(limited)}", red if limited else (0, 0, 0)),
+        (f"Total revisados: {checked}", (0, 0, 0)),
+    ]
+    y, header_next = _report_pdf_header(
+        doc, f"CazadorRecon v{VERSION} - Reporte Ignorant", f"Telefono: {number}",
+        [f"Fecha: {generated_at}", f"Codigo de pais: +{cc}    Numero nacional: {national}"], counts, None)
+    lay = _ReportLayout(doc, header_next)
+    y = lay.section(y, "Resultado por sitio", (0.10, 0.14, 0.20))
+    order = {"found": 0, "rate_limit": 1, "not_used": 2}
+    colors = {"found": green, "rate_limit": red, "not_used": (0, 0, 0)}
+    if not sites:
+        y = lay.paragraph(y, "No se pudieron leer resultados de ignorant.", size=10, color=(0, 0, 0))
+    for s in sorted(sites, key=lambda s: order[s["status"]]):
+        y = lay.ensure(y, 16)
+        name = IGNORANT_SITE_NAMES.get(s["domain"].lower(), s["domain"])
+        doc.text(lay.left, y, pdf_safe_text(name), 11, bold=True)
+        x = lay.left + 110
+        _pdf_link_text(doc, x, y, s["domain"], 10, domain_url(s["domain"]))
+        status = IGNORANT_STATUS_ES[s["status"]]
+        doc.text(lay.right - pdf_text_width(status, 10, True), y, status, 10, bold=True, color=colors[s["status"]])
+        y -= 18
+    y -= 8
+    y = lay.section(y, "Notas", gray)
+    for note in (
+        "Instagram y Snapchat suelen limitar las consultas (limite de intentos) cuando se hacen sin proxies; "
+        "[x] significa que el resultado es desconocido, no que el numero no tenga cuenta.",
+        "ignorant revisa solo Amazon, Instagram y Snapchat, y puede dar falsos positivos o negativos si esos "
+        "sitios cambian sus respuestas.",
+        "Un resultado 'No usado' indica que el sitio no reconocio el numero en esa comprobacion.",
+    ):
+        y = lay.paragraph(y, "- " + note, size=9)
+    _report_pdf_footer(doc)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(doc.build(title=f"CazadorRecon v{VERSION} - Reporte Ignorant - {number}"))
+    return path
+
+
+def ignorant_lookup(phone, open_pdf=True):
+    """Ignorant: revisa si un telefono esta usado en Amazon, Instagram y Snapchat."""
+    parts = split_phone_for_ignorant(phone)
+    if parts is None:
+        return False
+    number, cc, national = parts
+    binary = ensure_tool("ignorant")
+    if not binary:
+        return False
+    out_dir = ensure_results_dir("ignorant")
+    print(f"\n[+] Ejecutando ignorant para: +{cc} {national}", flush=True)
+    try:
+        # Argumentos separados: codigo de pais y numero nacional, solo digitos (sin '+').
+        result = subprocess.run([binary, "--no-color", "--no-clear", cc, national], check=False,
+                                cwd=str(out_dir), capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", stdin=subprocess.DEVNULL, timeout=180)
+    except subprocess.TimeoutExpired:
+        print("[!] ignorant supero el tiempo maximo (180 s).")
+        return False
+    except OSError as e:
+        print(f"[!] No se pudo ejecutar ignorant: {e}")
+        return False
+    output = (result.stdout or "") + (result.stderr or "")
+    clean_output = strip_ansi(output).replace("\r", "\n")
+    if clean_output.strip():
+        print(clean_output, end="" if clean_output.endswith("\n") else "\n")
+    if result.returncode != 0:
+        return report_result("ignorant", result.returncode)
+    digits = re.sub(r"\D", "", number)
+    txt_path = out_dir / f"{sanitize_filename(digits, 'telefono')}_{timestamp()}.txt"
+    txt_path.write_text(clean_output, encoding="utf-8")
+    ok = report_result("ignorant", 0, txt_path)
+    results = parse_ignorant_output(clean_output)
+    try:
+        pdf_path = txt_path.with_suffix(".pdf")
+        write_ignorant_pdf(pdf_path, number, cc, national, results)
+    except Exception as e:
+        print(f"[!] No se pudo generar el PDF de ignorant: {e}. El archivo .txt se conserva.")
+        return ok
+    n_found = sum(1 for s in results["sites"] if s["status"] == "found")
+    print(f"[+] PDF guardado en: {pdf_path} ({n_found} sitio(s) encontrado(s))")
+    _pdf_open_after(pdf_path, open_pdf)
+    return ok
+
+
+# ---------------------------------------------------------------------------
+# Pivote correo -> usuario (candidatos + Gravatar publico, solo biblioteca estandar)
+# ---------------------------------------------------------------------------
+
+PIVOT_MAX_CANDIDATES = 8
+GRAVATAR_TIMEOUT = 8
+# Usuario aceptable como candidato: 3-30 caracteres, letras/numeros/punto/guion/guion bajo.
+_PIVOT_CANDIDATE_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{1,28}[A-Za-z0-9])$")
+
+PIVOT_NETWORKS = (
+    ("Instagram", "https://www.instagram.com/{u}/"),
+    ("Facebook", "https://www.facebook.com/{u}"),
+    ("TikTok", "https://www.tiktok.com/@{u}"),
+    ("X (Twitter)", "https://x.com/{u}"),
+    ("GitHub", "https://github.com/{u}"),
+    ("Telegram", "https://t.me/{u}"),
+)
+
+
+def email_username_candidates(email, extra=None, limit=PIVOT_MAX_CANDIDATES):
+    """
+    Genera posibles usuarios a partir de la parte local del correo, ordenados del mas
+    probable al menos probable, sin duplicados (sin distinguir mayusculas), de 3+ caracteres.
+    extra: usuarios adicionales (p. ej. de Gravatar) que se agregan al final.
+    """
+    clean = normalize_email_arg(email)
+    if clean is None:
+        return []
+    local = clean.split("@", 1)[0]
+    base = local.split("+", 1)[0]
+    out = []
+    seen = set()
+
+    def add(value):
+        value = (value or "").strip().strip("._-")
+        if not _PIVOT_CANDIDATE_RE.match(value):
+            return
+        key = value.lower()
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(value)
+
+    def variants(value):
+        add(value)
+        add(re.sub(r"[._-]+", "", value))
+        add(re.sub(r"[._-]+", "_", value))
+        add(re.sub(r"[._-]+", ".", value))
+
+    variants(base)
+    # Quitar digitos finales (p. ej. un ano) si lo que queda sigue siendo util.
+    stripped = re.sub(r"[._-]?\d+$", "", base)
+    if stripped and stripped != base:
+        variants(stripped)
+    for value in extra or []:
+        add(str(value))
+    return out[:limit]
+
+
+def gravatar_hash(email):
+    """SHA-256 del correo en minusculas y sin espacios (formato preferido por Gravatar)."""
+    import hashlib
+
+    normalized = (email or "").strip().lower().encode("utf-8")
+    return hashlib.sha256(normalized).hexdigest()
+
+
+def fetch_gravatar_profile(email, timeout=GRAVATAR_TIMEOUT):
+    """
+    Consulta el perfil publico JSON de Gravatar. Nunca lanza errores.
+    Devuelve dict: status "found" | "not_found" | "error", "message", "profile" (dict o None), "url".
+    """
+    import json
+    import urllib.error
+    import urllib.request
+
+    url = f"https://en.gravatar.com/{gravatar_hash(email)}.json"
+    req = urllib.request.Request(url, headers={"User-Agent": HTTP_USER_AGENT, "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read(1024 * 1024)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return {"status": "not_found", "message": "Sin perfil publico en Gravatar (404).", "profile": None, "url": url}
+        return {"status": "error", "message": f"Gravatar respondio HTTP {e.code}.", "profile": None, "url": url}
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        reason = getattr(e, "reason", e)
+        return {"status": "error", "message": f"No se pudo consultar Gravatar: {_clean_text(str(reason), 120)}",
+                "profile": None, "url": url}
+    try:
+        payload = json.loads(data.decode("utf-8", errors="replace"))
+        entry = payload["entry"][0]
+        if not isinstance(entry, dict):
+            raise ValueError("entrada no valida")
+    except (ValueError, KeyError, IndexError, TypeError):
+        return {"status": "error", "message": "Respuesta de Gravatar no reconocida.", "profile": None, "url": url}
+
+    def txt(value, max_len=300):
+        return _clean_text(str(value), max_len) if value not in (None, "") else ""
+
+    accounts = []
+    for acc in entry.get("accounts") or []:
+        if isinstance(acc, dict):
+            accounts.append({
+                "service": txt(acc.get("name") or acc.get("shortname") or acc.get("domain"), 60),
+                "shortname": txt(acc.get("shortname"), 60),
+                "username": txt(acc.get("username"), 80),
+                "url": safe_http_url(acc.get("url")) or "",
+            })
+    photos = []
+    for ph in entry.get("photos") or []:
+        if isinstance(ph, dict) and safe_http_url(ph.get("value")):
+            photos.append(ph["value"])
+    profile = {
+        "displayName": txt(entry.get("displayName"), 120),
+        "preferredUsername": txt(entry.get("preferredUsername"), 80),
+        "profileUrl": safe_http_url(entry.get("profileUrl")) or "",
+        "aboutMe": txt(entry.get("aboutMe"), 300),
+        "location": txt(entry.get("currentLocation"), 120),
+        "thumbnailUrl": safe_http_url(entry.get("thumbnailUrl")) or "",
+        "accounts": accounts,
+        "photos": photos,
+        "urls": [safe_http_url(u.get("value")) for u in (entry.get("urls") or [])
+                 if isinstance(u, dict) and safe_http_url(u.get("value"))],
+    }
+    return {"status": "found", "message": "Perfil publico encontrado en Gravatar.", "profile": profile, "url": url}
+
+
+def gravatar_candidate_usernames(profile):
+    """Usuarios que aporta un perfil de Gravatar: preferredUsername y username de cuentas enlazadas."""
+    if not profile:
+        return []
+    values = []
+    pref = profile.get("preferredUsername") or ""
+    # Gravatar genera nombres tipo 'g2-<hash>' cuando el usuario no eligio uno: no sirven como pista.
+    if pref and not re.fullmatch(r"g\d+-[0-9a-f]{16,}", pref):
+        values.append(pref)
+    for acc in profile.get("accounts") or []:
+        if acc.get("username"):
+            values.append(acc["username"])
+    return values
+
+
+def pivot_social_links(username):
+    """Enlaces directos de perfil publico para un usuario en las redes principales."""
+    import urllib.parse
+
+    quoted = urllib.parse.quote(username, safe="._-")
+    return [(name, tpl.format(u=quoted)) for name, tpl in PIVOT_NETWORKS]
+
+
+def write_pivot_pdf(path, email, candidates, gravatar, generated_at=None):
+    """PDF 1.4 (sin dependencias) con el pivote correo -> usuario."""
+    path = Path(path)
+    generated_at = generated_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    green = (0.05, 0.45, 0.18)
+    gray = (0.40, 0.40, 0.40)
+    dark = (0.10, 0.14, 0.20)
+    doc = _PdfDoc()
+    status_label = {"found": "encontrado", "not_found": "sin perfil publico", "error": "error de consulta"}
+    counts = [
+        (f"Candidatos: {len(candidates)}", dark),
+        (f"Gravatar: {status_label.get(gravatar.get('status'), gravatar.get('status'))}",
+         green if gravatar.get("status") == "found" else gray),
+    ]
+    y, header_next = _report_pdf_header(
+        doc, f"CazadorRecon v{VERSION} - Pivote Correo a Usuario", f"Email: {email}",
+        [f"Fecha: {generated_at}"], counts, None)
+    lay = _ReportLayout(doc, header_next)
+
+    y = lay.section(y, f"Usuarios candidatos ({len(candidates)})", dark)
+    if not candidates:
+        y = lay.paragraph(y, "No se pudieron generar candidatos.", size=10)
+    for idx, cand in enumerate(candidates, start=1):
+        y = lay.ensure(y, 16)
+        doc.text(lay.left, y, f"{idx}. {pdf_safe_text(cand)}", 11, bold=True)
+        y -= 15
+        for name, url in pivot_social_links(cand):
+            y = lay.link_line(y, f"    {name}:", url, size=9, indent=12)
+        y -= 6
+    y -= 6
+
+    y = lay.section(y, "Gravatar", dark)
+    y = lay.paragraph(y, gravatar.get("message", ""), size=10, color=(0, 0, 0))
+    profile = gravatar.get("profile")
+    if profile:
+        for label, key in (("Nombre", "displayName"), ("Usuario preferido", "preferredUsername"),
+                           ("Ubicacion", "location"), ("Sobre mi", "aboutMe")):
+            if profile.get(key):
+                y = lay.paragraph(y, f"{label}: {profile[key]}", size=9, color=(0, 0, 0), indent=6)
+        for label, key in (("Perfil", "profileUrl"), ("Miniatura", "thumbnailUrl")):
+            if profile.get(key):
+                y = lay.link_line(y, f"  {label}:", profile[key], size=9, indent=6)
+        for ph in profile.get("photos") or []:
+            y = lay.link_line(y, "  Foto:", ph, size=9, indent=6)
+        for u in profile.get("urls") or []:
+            y = lay.link_line(y, "  Enlace:", u, size=9, indent=6)
+        accounts = profile.get("accounts") or []
+        y = lay.paragraph(y, f"Cuentas enlazadas ({len(accounts)}):", size=9, color=(0, 0, 0), indent=6)
+        for acc in accounts:
+            text = acc.get("service") or "cuenta"
+            if acc.get("username"):
+                text += f" - usuario: {acc['username']}"
+            if acc.get("url"):
+                y = lay.link_line(y, f"    {text}:", acc["url"], size=9, indent=6)
+            else:
+                y = lay.paragraph(y, f"    {text}", size=9, indent=6)
+    y -= 6
+    y = lay.section(y, "Notas", gray)
+    y = lay.paragraph(y, "Los candidatos son solo hipotesis derivadas del correo; comprueba cada perfil "
+                         "antes de atribuirlo a una persona. Los enlaces abren perfiles publicos.")
+    _report_pdf_footer(doc)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(doc.build(title=f"CazadorRecon v{VERSION} - Pivote - {email}"))
+    return path
+
+
+def _pivot_report_text(email, candidates, gravatar):
+    lines = [
+        f"Pivote Correo -> Usuario - CazadorRecon v{VERSION}",
+        f"Fecha: {datetime.now().isoformat(timespec='seconds')}",
+        f"Email: {email}",
+        "",
+        f"Usuarios candidatos ({len(candidates)}):",
+    ]
+    for idx, cand in enumerate(candidates, start=1):
+        lines.append(f"  {idx}. {cand}")
+        for name, url in pivot_social_links(cand):
+            lines.append(f"       {name}: {url}")
+    lines += ["", "Gravatar:", f"  {gravatar.get('message', '')}", f"  Consulta: {gravatar.get('url', '')}"]
+    profile = gravatar.get("profile")
+    if profile:
+        for label, key in (("Nombre", "displayName"), ("Usuario preferido", "preferredUsername"),
+                           ("Ubicacion", "location"), ("Sobre mi", "aboutMe"), ("Perfil", "profileUrl"),
+                           ("Miniatura", "thumbnailUrl")):
+            if profile.get(key):
+                lines.append(f"  {label}: {profile[key]}")
+        for ph in profile.get("photos") or []:
+            lines.append(f"  Foto: {ph}")
+        for u in profile.get("urls") or []:
+            lines.append(f"  Enlace: {u}")
+        for acc in profile.get("accounts") or []:
+            lines.append(f"  Cuenta enlazada: {acc.get('service', '')} {acc.get('username', '')} {acc.get('url', '')}".rstrip())
+    lines += ["", "Nota: los candidatos son hipotesis derivadas del correo; verificalos antes de atribuirlos."]
+    return "\n".join(lines) + "\n"
+
+
+def _pivot_offer_search(candidates):
+    """Menu interactivo: ofrece buscar un candidato con Sherlock, Maigret o user-scanner. Enter = omitir."""
+    if not candidates:
+        return None
+    print("\n[?] Buscar un candidato ahora?  1) Sherlock   2) Maigret   3) User Scanner (usuario)   [Enter = omitir]")
+    try:
+        choice = input("Opcion: ").strip()
+        if choice not in ("1", "2", "3"):
+            if choice:
+                print("[i] Omitido.")
+            return None
+        print("Candidatos: " + ", ".join(f"{i}) {c}" for i, c in enumerate(candidates, start=1)))
+        pick = input("Numero de candidato [Enter = 1]: ").strip() or "1"
+    except EOFError:
+        return None
+    if not pick.isdigit() or not (1 <= int(pick) <= len(candidates)):
+        print("[!] Numero de candidato no valido; se omite la busqueda.")
+        return None
+    cand = candidates[int(pick) - 1]
+    if choice == "1":
+        return username_search("sherlock", cand)
+    if choice == "2":
+        return username_search("maigret", cand)
+    return user_scanner_lookup(cand, mode="username")
+
+
+def email_pivot(email, open_pdf=True, interactive=False, gravatar_fetcher=None):
+    """
+    Pivote correo -> usuario: candidatos desde la parte local, perfil publico de Gravatar,
+    enlaces directos a redes principales; guarda .txt y .pdf en results/pivot/.
+    interactive=True ofrece encadenar con Sherlock/Maigret/user-scanner (solo menu).
+    """
+    clean = normalize_email_arg(email)
+    if clean is None:
+        print(f"[!] Correo no valido: '{_clean_text((email or '').strip(), 60)}'. Ejemplo: user@example.com")
+        return False
+    print(f"\n[+] Pivote correo -> usuario para: {clean}", flush=True)
+    base_candidates = email_username_candidates(clean)
+    print("[*] Consultando perfil publico de Gravatar...", flush=True)
+    gravatar = (gravatar_fetcher or fetch_gravatar_profile)(clean)
+    extra = gravatar_candidate_usernames(gravatar.get("profile"))
+    candidates = email_username_candidates(clean, extra=extra) if extra else base_candidates
+
+    print(f"\n[+] Usuarios candidatos ({len(candidates)}):")
+    for idx, cand in enumerate(candidates, start=1):
+        origin = "  (desde Gravatar)" if cand not in base_candidates else ""
+        print(f"    {idx}. {cand}{origin}")
+    if candidates:
+        print(f"\n[+] Enlaces directos para el candidato principal '{candidates[0]}':")
+        for name, url in pivot_social_links(candidates[0]):
+            print(f"    {name:<12} {url}")
+        if len(candidates) > 1:
+            print("[i] Los enlaces de los demas candidatos estan en el reporte .txt y .pdf.")
+
+    print(f"\n[+] Gravatar: {gravatar.get('message', '')}")
+    profile = gravatar.get("profile")
+    if profile:
+        for label, key in (("Nombre", "displayName"), ("Usuario preferido", "preferredUsername"),
+                           ("Ubicacion", "location"), ("Sobre mi", "aboutMe"), ("Perfil", "profileUrl"),
+                           ("Miniatura", "thumbnailUrl")):
+            if profile.get(key):
+                print(f"    {label}: {profile[key]}")
+        for acc in profile.get("accounts") or []:
+            print(f"    Cuenta enlazada: {acc.get('service', '')} {acc.get('username', '')} {acc.get('url', '')}".rstrip())
+
+    txt_path = save_text("pivot", f"{sanitize_filename(clean, 'email')}_{timestamp()}.txt",
+                         _pivot_report_text(clean, candidates, gravatar))
+    print(f"\n[+] Resultado guardado en: {txt_path}")
+    try:
+        pdf_path = txt_path.with_suffix(".pdf")
+        write_pivot_pdf(pdf_path, clean, candidates, gravatar)
+        print(f"[+] PDF guardado en: {pdf_path}")
+        _pdf_open_after(pdf_path, open_pdf)
+    except Exception as e:
+        print(f"[!] No se pudo generar el PDF del pivote: {e}. El archivo .txt se conserva.")
+
+    if interactive:
+        _pivot_offer_search(candidates)
+    return True
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -2271,10 +3329,18 @@ def build_parser():
                         help="Telegram OSINT: consulta el perfil publico t.me/<usuario>")
     parser.add_argument("--whatsapp", metavar="NUMERO",
                         help="WhatsApp OSINT: datos del numero y enlaces wa.me para verificar manualmente")
+    parser.add_argument("--user-scanner-email", metavar="EMAIL",
+                        help="User Scanner: busca un correo en ~200 sitios (se instala solo si falta) y genera PDF")
+    parser.add_argument("--user-scanner-user", metavar="USUARIO",
+                        help="User Scanner: busca un usuario en ~2500 sitios (se instala solo si falta) y genera PDF")
+    parser.add_argument("--ignorant", metavar="NUMERO",
+                        help="Ignorant: revisa un telefono en Amazon, Instagram y Snapchat y genera PDF")
+    parser.add_argument("--pivot", metavar="EMAIL",
+                        help="Pivote correo -> usuario: candidatos, Gravatar publico y enlaces a redes (PDF)")
     parser.add_argument("--no-anim", action="store_true",
                         help="no muestra la animacion de inicio del menu interactivo")
     parser.add_argument("--no-open", action="store_true",
-                        help="no abre automaticamente el reporte PDF al terminar Sherlock o Holehe")
+                        help="no abre automaticamente el reporte PDF al terminar")
     parser.add_argument("--anim", action="store_true",
                         help="muestra la animacion de inicio una vez y sale")
     return parser
@@ -2304,6 +3370,14 @@ def main(argv=None):
             return 0 if run_phoneinfoga(args.phoneinfoga) else 1
         if args.phone is not None:
             return 0 if phone_lookup(args.phone) is not None else 1
+        if args.user_scanner_email is not None:
+            return 0 if user_scanner_lookup(args.user_scanner_email, mode="email") else 1
+        if args.user_scanner_user is not None:
+            return 0 if user_scanner_lookup(args.user_scanner_user, mode="username") else 1
+        if args.ignorant is not None:
+            return 0 if ignorant_lookup(args.ignorant) else 1
+        if args.pivot is not None:
+            return 0 if email_pivot(args.pivot) else 1
         # Sin opciones o con --menu: menu interactivo
         if should_play_animation(args.no_anim):
             play_hunter_animation()

@@ -181,6 +181,18 @@ Pedido del usuario: que Holehe (opcion 3) genere y abra un PDF al terminar, igua
 2. Agregar flags CLI directos para las demas herramientas (`--sherlock`, `--maigret`, `--holehe`, `--tiktok`) para uso sin menu.
 3. Permitir un pais por defecto (ej. `--region MX`) para numeros sin `+`.
 4. Exportar resultados en JSON ademas de texto.
-5. Integrar otras herramientas del README (Ignorant, SocialScan) como opciones opcionales. (PhoneInfoga ya esta integrado.)
+5. Integrar otras herramientas del README (SocialScan) como opciones opcionales. (PhoneInfoga, Ignorant y user-scanner ya estan integrados.)
 6. Agregar integracion continua (GitHub Actions) que ejecute la suite de pruebas.
 7. Opcion para usar proxies/Tor, o eliminar esos helpers si no se van a usar.
+
+## User Scanner, Ignorant y Pivote correo -> usuario (actualizacion posterior)
+
+Pedido del usuario: reforzar la busqueda en redes grandes (Instagram, Facebook, TikTok, X) por correo y telefono, porque Holehe no muestra resultados ahi.
+
+- **Menu:** se agregaron 10 User Scanner (Email / Usuario), 11 Ignorant (Telefono en IG/Snap/Amazon) y 12 Pivote Correo -> Usuario (+ Gravatar); Salir pasa a 13. Las opciones 1-9 no cambian.
+- **CLI:** `--user-scanner-email EMAIL`, `--user-scanner-user USUARIO`, `--ignorant NUMERO`, `--pivot EMAIL`.
+- **user-scanner 1.5.2.7** (probado en Python 3.13.5): ejecutable `user-scanner`; `-e`/`-u`; sin `--only-found`, se usa `--all -v -f json -o`. Estados JSON: `Found`/`Registered`, `Not Found`/`Not Registered`, `Error`, `Skipped`. Correo invalido: codigo 1. `config.json` trae `auto_update_status: true` y, si hay version nueva, pregunta "Do you want to update?"; por eso se ejecuta con `stdin=DEVNULL`. Los modulos "loud" se omiten solos si stdin no es terminal. Dependencia `httpx[http2]>=0.27,<0.29`: al instalarlo en .venv, httpx bajo de 0.29.0 a 0.28.1 (`pip check`: sin conflictos).
+- **ignorant 1.2**: argumentos posicionales `<country code> <phone number>`, ambos `nargs='+'`. Snapchat busca el codigo en un diccionario con claves de solo digitos, asi que se pasan digitos sin `+`. Salida: `[+]`, `[-]`, `[x]`, leyenda y "N websites checked"; progreso tqdm en stderr; codigo 0. `check_update()` se ejecuta antes de leer argumentos y puede auto-actualizarse con `pip3 install --upgrade ignorant`.
+- **Pivote**: SHA-256 y MD5 funcionan en `https://en.gravatar.com/<hash>.json`; 404 devuelve `"User not found"`.
+- Archivos nuevos en `results/user_scanner/`, `results/ignorant/`, `results/pivot/` (ignorados por git).
+- Pruebas nuevas: `TestInputValidationNew`, `TestUserScanner`, `TestIgnorant`, `TestEmailPivot`, `TestNewMenuNumbering`; se actualizaron las pruebas que salian con la opcion 10.
