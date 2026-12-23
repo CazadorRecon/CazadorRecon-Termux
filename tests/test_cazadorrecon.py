@@ -26,6 +26,33 @@ def run_cli(*args, stdin=None):
     )
 
 
+def _load_phonenumbers():
+    """Devuelve el modulo phonenumbers si ya esta disponible (sistema o ./.venv), o None."""
+    import importlib
+    cz.add_project_venv_to_path()
+    try:
+        return importlib.import_module("phonenumbers")
+    except ImportError:
+        return None
+
+
+PHONENUMBERS = _load_phonenumbers()
+NO_PHONENUMBERS = "phonenumbers no esta instalado en este Python; se omite para no instalar nada real"
+
+
+def with_phonenumbers(test):
+    """Usa phonenumbers ya instalado sin tocar pip/venv; omite la prueba si falta."""
+    import functools
+
+    @functools.wraps(test)
+    def wrapper(self, *args, **kwargs):
+        if PHONENUMBERS is None:
+            self.skipTest(NO_PHONENUMBERS)
+        with mock.patch.object(cz, "ensure_python_package", return_value=PHONENUMBERS):
+            return test(self, *args, **kwargs)
+    return wrapper
+
+
 class BaseCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -35,10 +62,14 @@ class BaseCase(unittest.TestCase):
         self._saved_auto = cz.AUTO_INSTALL
         cz.AUTO_INSTALL = True
         cz._INSTALL_FAILED.clear()
+        self._saved_state = (cz._VENV_FAILED, cz._PIP_USER_FALLBACK)
+        cz._VENV_FAILED = False
+        cz._PIP_USER_FALLBACK = False
 
     def tearDown(self):
         cz.AUTO_INSTALL = self._saved_auto
         cz._INSTALL_FAILED.clear()
+        cz._VENV_FAILED, cz._PIP_USER_FALLBACK = self._saved_state
         self._patch.stop()
         self._tmp.cleanup()
 
@@ -102,6 +133,7 @@ class TestMenuInterrupts(BaseCase):
 
 
 class TestPhone(BaseCase):
+    @with_phonenumbers
     def test_valid_number_function(self):
         info, out = self.capture(cz.phone_lookup, "+12025550123")
         self.assertIsNotNone(info)
@@ -113,6 +145,7 @@ class TestPhone(BaseCase):
         self.assertIn("12025550123", saved[0].name)
         self.assertIn("Washington", saved[0].read_text(encoding="utf-8"))
 
+    @with_phonenumbers
     def test_invalid_number_function(self):
         info, out = self.capture(cz.phone_lookup, "no-es-un-numero")
         self.assertIsNone(info)
@@ -123,6 +156,7 @@ class TestPhone(BaseCase):
         info, out = self.capture(cz.phone_lookup, "   ")
         self.assertIsNone(info)
 
+    @with_phonenumbers
     def test_injection_payload_function(self):
         marker = Path(self._tmp.name) / "pwned_marker"
         payload = f"'; touch {marker}; echo PWNED; #'"
@@ -133,6 +167,7 @@ class TestPhone(BaseCase):
         self.assertFalse(marker.exists())
         self.assertNotIn("Traceback", out)
 
+    @unittest.skipIf(PHONENUMBERS is None, NO_PHONENUMBERS)
     def test_cli_phone_valid(self):
         tmp = tempfile.mkdtemp()
         with mock.patch.dict(os.environ, {"_TEST_RESULTS": tmp}):
@@ -141,12 +176,14 @@ class TestPhone(BaseCase):
         self.assertIn("Washington", p.stdout)
         self.assertTrue(list((Path(tmp) / "phone").glob("*.txt")))
 
+    @unittest.skipIf(PHONENUMBERS is None, NO_PHONENUMBERS)
     def test_cli_phone_invalid_no_crash(self):
         p = run_cli("--phone", "abc")
         self.assertEqual(p.returncode, 1)
         self.assertNotIn("Traceback", p.stderr + p.stdout)
         self.assertIn("Numero no valido", p.stdout)
 
+    @unittest.skipIf(PHONENUMBERS is None, NO_PHONENUMBERS)
     def test_cli_phone_injection(self):
         marker = REPO_DIR / "pwned_marker_test"
         try:
@@ -160,6 +197,7 @@ class TestPhone(BaseCase):
             if marker.exists():
                 marker.unlink()
 
+    @with_phonenumbers
     def test_menu_option_phone(self):
         with mock.patch("builtins.input", side_effect=["8", "+12025550123", "10"]):
             code, out = self.capture(cz.main, [])
@@ -192,6 +230,8 @@ class TestExternalTools(BaseCase):
     def test_find_binary_none(self):
         with mock.patch.object(cz.shutil, "which", return_value=None), \
              mock.patch.object(cz, "PROJECT_VENV", Path("/ruta/inexistente/.venv")), \
+             mock.patch.object(cz, "LOCAL_BIN_DIR", Path("/ruta/inexistente/bin")), \
+             mock.patch.object(cz, "_user_bin_dirs", return_value=[Path("/ruta/inexistente/.local/bin")]), \
              mock.patch.object(cz.sys, "executable", "/ruta/inexistente/python"):
             self.assertIsNone(cz.find_binary("sherlock"))
 
@@ -279,6 +319,7 @@ class TestExternalTools(BaseCase):
 
 
 class TestPlaceholdersAndTikTok(BaseCase):
+    @with_phonenumbers
     def test_whatsapp_no_longer_pending(self):
         with mock.patch.object(cz, "_whatsapp_public_check",
                                return_value={"url": "", "status": 200, "titulo": "Share on WhatsApp", "error": ""}):
@@ -400,6 +441,7 @@ class TestAutoInstall(BaseCase):
 
             with self.subTest(tool=name), \
                  mock.patch.object(cz, "AUTO_INSTALL", True), \
+                 mock.patch.object(cz, "get_pip_python", return_value=sys.executable), \
                  mock.patch.object(cz, "find_tool", side_effect=fake_find), \
                  mock.patch.object(cz, "httrack_install_command",
                                    return_value=["sudo", "-n", "apt-get", "install", "-y", "httrack"]), \
@@ -428,6 +470,7 @@ class TestAutoInstall(BaseCase):
 
             with self.subTest(tool=name), \
                  mock.patch.object(cz, "AUTO_INSTALL", True), \
+                 mock.patch.object(cz, "get_pip_python", return_value=sys.executable), \
                  mock.patch.object(cz, "find_tool", return_value=None), \
                  mock.patch.object(cz, "httrack_install_command",
                                    return_value=["sudo", "-n", "apt-get", "install", "-y", "httrack"]), \
@@ -442,6 +485,7 @@ class TestAutoInstall(BaseCase):
 
     def test_install_ok_but_binary_still_missing(self):
         with mock.patch.object(cz, "AUTO_INSTALL", True), \
+             mock.patch.object(cz, "get_pip_python", return_value=sys.executable), \
              mock.patch.object(cz, "find_tool", return_value=None), \
              mock.patch.object(cz.subprocess, "run",
                                return_value=subprocess.CompletedProcess([], 0)):
@@ -452,6 +496,7 @@ class TestAutoInstall(BaseCase):
 
     def test_installer_oserror_no_crash(self):
         with mock.patch.object(cz, "AUTO_INSTALL", True), \
+             mock.patch.object(cz, "get_pip_python", return_value=sys.executable), \
              mock.patch.object(cz, "find_tool", return_value=None), \
              mock.patch.object(cz.subprocess, "run", side_effect=OSError("sin red")):
             ok, out = self.capture(cz.username_search, "maigret", "usuario")
@@ -471,6 +516,7 @@ class TestAutoInstall(BaseCase):
 
     def test_failed_install_not_retried(self):
         with mock.patch.object(cz, "AUTO_INSTALL", True), \
+             mock.patch.object(cz, "get_pip_python", return_value=sys.executable), \
              mock.patch.object(cz, "find_tool", return_value=None), \
              mock.patch.object(cz.subprocess, "run",
                                return_value=subprocess.CompletedProcess([], 1)) as run:
@@ -527,7 +573,10 @@ class TestPhoneAutoInstall(BaseCase):
                 raise ImportError("missing")
             return real_import_module(name, package)
 
+        if PHONENUMBERS is None:
+            self.skipTest(NO_PHONENUMBERS)
         with mock.patch.object(cz, "AUTO_INSTALL", True), \
+             mock.patch.object(cz, "get_pip_python", return_value=sys.executable), \
              mock.patch.object(importlib, "import_module", side_effect=fake_import_module), \
              mock.patch("builtins.__import__", side_effect=fake_import), \
              mock.patch.object(cz.subprocess, "run", side_effect=fake_run) as run:
@@ -838,7 +887,8 @@ class TestPhoneInfogaInstall(BaseCase):
         self.assertFalse((self.bindir / "phoneinfoga").exists())
 
     def test_network_failure(self):
-        with mock.patch.object(cz, "phoneinfoga_asset_name", return_value="phoneinfoga_Linux_x86_64.tar.gz"), \
+        with mock.patch.object(cz, "find_tool", return_value=None), \
+             mock.patch.object(cz, "phoneinfoga_asset_name", return_value="phoneinfoga_Linux_x86_64.tar.gz"), \
              mock.patch.object(cz, "_download_bytes", side_effect=OSError("sin red")):
             path, out = self.capture(cz.ensure_tool, "phoneinfoga")
         self.assertIsNone(path)
@@ -1207,6 +1257,7 @@ WA_OK = {"url": "https://api.whatsapp.com/send?phone=12025550123", "status": 200
 
 
 class TestWhatsApp(BaseCase):
+    @with_phonenumbers
     def test_valid_number_links_and_report(self):
         with mock.patch.object(cz, "_whatsapp_public_check", return_value=dict(WA_OK)) as chk:
             data, out = self.capture(cz.run_whatsapp, "+1 (202) 555-0123")
@@ -1229,6 +1280,7 @@ class TestWhatsApp(BaseCase):
         # No guarda tambien en results/phone
         self.assertFalse((self.results / "phone").exists())
 
+    @with_phonenumbers
     def test_never_claims_registered(self):
         with mock.patch.object(cz, "_whatsapp_public_check", return_value=dict(WA_OK)):
             _, out = self.capture(cz.run_whatsapp, "+12025550123")
@@ -1248,6 +1300,7 @@ class TestWhatsApp(BaseCase):
                 self.assertNotIn("wa.me", out)
         self.assertFalse((self.results / "whatsapp").exists())
 
+    @with_phonenumbers
     def test_network_error_is_clean(self):
         fail = {"url": "x", "status": None, "titulo": "", "error": "sin red"}
         with mock.patch.object(cz, "_whatsapp_public_check", return_value=fail):
@@ -1275,6 +1328,7 @@ class TestWhatsApp(BaseCase):
         self.assertEqual(r["status"], 200)
         self.assertEqual(r["titulo"], "Share on WhatsApp")
 
+    @with_phonenumbers
     def test_no_web_check_option(self):
         with mock.patch.object(cz, "_whatsapp_public_check") as chk:
             data, out = self.capture(cz.run_whatsapp, "+12025550123", check_web=False)
@@ -1324,6 +1378,7 @@ class TestTelegramWhatsAppCLI(BaseCase):
         p = run_cli("--whatsapp=--version")
         self.assertEqual(p.returncode, 1)
 
+    @with_phonenumbers
     def test_cli_whatsapp_success(self):
         tmp = tempfile.mkdtemp()
         with mock.patch.object(cz, "RESULT_DIR", Path(tmp)), \
@@ -1458,6 +1513,161 @@ class TestHunterAnimation(BaseCase):
         self.assertEqual(p.returncode, 0)
         self.assertIn("BANG!", p.stdout)
         self.assertNotIn("Opcion (1-10)", p.stdout)
+
+
+class TestKaliEnsurepipFallback(BaseCase):
+    """Respaldos cuando 'python -m venv' falla por falta de ensurepip (Kali/Debian sin python3.X-venv)."""
+
+    def _venv(self, name="kali"):
+        return Path(self._tmp.name) / name / ".venv"
+
+    @staticmethod
+    def _half_venv(venv):
+        # 'python -m venv' sin ensurepip deja .venv con el interprete pero sin pip.
+        (venv / "bin").mkdir(parents=True, exist_ok=True)
+        (venv / "bin" / "python").write_text("", encoding="utf-8")
+        (venv / "lib" / "python3.13" / "site-packages").mkdir(parents=True, exist_ok=True)
+
+    def _system_pip(self, has_pip):
+        return lambda p: Path(os.path.abspath(p)) == Path(os.path.abspath(sys.executable)) and has_pip
+
+    def test_versioned_venv_package_hint(self):
+        expected = f"python{sys.version_info.major}.{sys.version_info.minor}-venv"
+        self.assertEqual(cz.venv_package_name(), expected)
+        self.assertRegex(cz.venv_package_name(), r"^python\d+\.\d+-venv$")
+
+    def test_kali_without_pip_shows_versioned_hint_and_cleans_half_venv(self):
+        venv = self._venv()
+
+        def fake_run(cmd, *a, **k):
+            self.assertEqual(cmd[1:], ["-m", "venv", str(venv)])
+            self._half_venv(venv)
+            return subprocess.CompletedProcess(cmd, 1)
+
+        with mock.patch.object(cz, "PROJECT_VENV", venv), \
+             mock.patch.object(cz, "_pip_usable", return_value=False), \
+             mock.patch.object(cz, "is_termux", return_value=False), \
+             mock.patch.object(cz.shutil, "which", return_value=None), \
+             mock.patch.object(cz.subprocess, "run", side_effect=fake_run) as run:
+            got, out = self.capture(cz.get_pip_python)
+            self.assertIsNone(got)
+            self.assertFalse(venv.exists(), "el .venv a medias debe borrarse")
+            calls_after_first = run.call_count
+            # No se reintenta en la misma ejecucion.
+            self.assertEqual(cz.pip_install("phonenumbers"), -1)
+            got2, _ = self.capture(cz.get_pip_python)
+            self.assertIsNone(got2)
+            self.assertEqual(run.call_count, calls_after_first)
+        self.assertEqual(calls_after_first, 1)
+        pkg = f"python{sys.version_info.major}.{sys.version_info.minor}-venv"
+        self.assertIn(f"sudo apt install {pkg}", out)
+        self.assertIn("sudo apt install python3-pip", out)
+        self.assertNotIn("sudo apt install python3-venv", out)
+        self.assertNotIn("[OK]", out)
+
+    def test_virtualenv_fallback_when_ensurepip_missing(self):
+        venv = self._venv("vfallback")
+        py = venv / "bin" / "python"
+        cmds = []
+
+        def fake_run(cmd, *a, **k):
+            cmds.append(list(cmd))
+            if cmd[1:3] == ["-m", "venv"]:
+                self._half_venv(venv)
+                return subprocess.CompletedProcess(cmd, 1)
+            if cmd[0] == "/usr/bin/virtualenv":
+                self.assertEqual(cmd[1:], ["-p", sys.executable, str(venv)])
+                py.parent.mkdir(parents=True, exist_ok=True)
+                py.write_text("", encoding="utf-8")
+                (venv / "lib" / "python3.13" / "site-packages" / "pip").mkdir(parents=True)
+                return subprocess.CompletedProcess(cmd, 0)
+            raise AssertionError(f"comando inesperado: {cmd}")
+
+        with mock.patch.object(cz, "PROJECT_VENV", venv), \
+             mock.patch.object(cz, "_pip_usable",
+                               side_effect=lambda p: Path(p) == py and (venv / "lib" / "python3.13" / "site-packages" / "pip").is_dir()), \
+             mock.patch.object(cz.shutil, "which", side_effect=lambda n: "/usr/bin/virtualenv" if n == "virtualenv" else None), \
+             mock.patch.object(cz.subprocess, "run", side_effect=fake_run):
+            got, out = self.capture(cz.get_pip_python)
+        self.assertEqual(got, str(py))
+        self.assertEqual(len(cmds), 2)
+        self.assertIn("virtualenv", out)
+        self.assertFalse(cz._PIP_USER_FALLBACK)
+
+    def _user_fallback(self, externally_managed):
+        venv = self._venv("ufallback")
+        cmds = []
+
+        def fake_run(cmd, *a, **k):
+            cmds.append(list(cmd))
+            if cmd[1:3] == ["-m", "venv"]:
+                self._half_venv(venv)
+                return subprocess.CompletedProcess(cmd, 1)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with mock.patch.object(cz, "PROJECT_VENV", venv), \
+             mock.patch.object(cz, "_pip_usable", side_effect=self._system_pip(True)), \
+             mock.patch.object(cz, "_externally_managed", return_value=externally_managed), \
+             mock.patch.object(cz.shutil, "which", return_value=None), \
+             mock.patch.object(cz.subprocess, "run", side_effect=fake_run):
+            got, out = self.capture(cz.get_pip_python)
+            self.assertEqual(got, sys.executable)
+            self.assertTrue(cz._PIP_USER_FALLBACK)
+            self.assertFalse(venv.exists(), "el .venv a medias debe borrarse")
+            self.assertIn("--user", out)
+            rc, _ = self.capture(cz.pip_install, "phonenumbers")
+            self.assertEqual(rc, 0)
+            # Segunda instalacion: reutiliza el respaldo sin volver a crear .venv.
+            self.capture(cz.pip_install, "sherlock-project")
+        installs = [c for c in cmds if "install" in c]
+        self.assertEqual(len(installs), 2)
+        expected = [sys.executable, "-m", "pip", "install", "--user"]
+        if externally_managed:
+            expected.append("--break-system-packages")
+        self.assertEqual(installs[0], expected + ["phonenumbers"])
+        self.assertEqual(len([c for c in cmds if c[1:3] == ["-m", "venv"]]), 1)
+        return installs
+
+    def test_pip_user_fallback_externally_managed(self):
+        self._user_fallback(True)
+
+    def test_pip_without_pep668_uses_system_pip_directly(self):
+        # Sin PEP 668 y con pip en el Python del sistema: se instala ahi mismo, sin .venv ni --user.
+        venv = self._venv("nopep")
+        with mock.patch.object(cz, "PROJECT_VENV", venv), \
+             mock.patch.object(cz, "_pip_usable", side_effect=self._system_pip(True)), \
+             mock.patch.object(cz, "_externally_managed", return_value=False), \
+             mock.patch.object(cz.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            self.assertEqual(cz.get_pip_python(), sys.executable)
+            self.capture(cz.pip_install, "phonenumbers")
+        self.assertEqual(run.call_args.args[0], [sys.executable, "-m", "pip", "install", "phonenumbers"])
+        self.assertFalse(venv.exists())
+
+    def test_user_site_added_to_sys_path_in_fallback(self):
+        user_site = Path(self._tmp.name) / "userbase" / "lib" / "python3.13" / "site-packages"
+        user_site.mkdir(parents=True)
+        with mock.patch.object(cz, "_PIP_USER_FALLBACK", True), \
+             mock.patch.object(cz, "_user_site_packages", return_value=user_site), \
+             mock.patch.object(cz.sys, "path", list(sys.path)):
+            cz.add_project_venv_to_path()
+            self.assertIn(str(user_site), sys.path)
+
+    def test_find_tool_checks_user_local_bin(self):
+        user_bin = Path(self._tmp.name) / "home" / ".local" / "bin"
+        user_bin.mkdir(parents=True)
+        exe = user_bin / "sherlock"
+        exe.write_text("#!/bin/sh\n", encoding="utf-8")
+        exe.chmod(0o755)
+        with mock.patch.object(cz.shutil, "which", return_value=None), \
+             mock.patch.object(cz, "PROJECT_VENV", Path(self._tmp.name) / "novenv"), \
+             mock.patch.object(cz, "LOCAL_BIN_DIR", Path(self._tmp.name) / "nobin"), \
+             mock.patch.object(cz.sys, "executable", str(Path(self._tmp.name) / "py" / "python")), \
+             mock.patch.object(cz, "_user_bin_dirs", return_value=[user_bin]):
+            self.assertEqual(cz.find_tool("sherlock"), str(exe))
+
+    def test_user_bin_dirs_include_home_local_bin(self):
+        dirs = cz._user_bin_dirs()
+        self.assertIn(Path.home() / ".local" / "bin", dirs)
 
 
 if __name__ == "__main__":

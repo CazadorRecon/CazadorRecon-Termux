@@ -82,7 +82,7 @@ Pedido del usuario: "Puedes agregar phoneinfoga".
 - WhatsApp OSINT y Telegram OSINT siguen siendo marcadores de posicion (pendientes).
 - Sherlock, Maigret, Holehe y HTTrack son programas externos: ahora se instalan solos bajo demanda, pero la instalacion necesita internet y, para HTTrack en Linux, permisos de administrador (root o sudo sin contrasena). En Termux, `pkg` no requiere root.
 - La instalacion automatica de HTTrack no se probo en Termux ni macOS.
-- Crear `./.venv` requiere el modulo `venv` (`python3-venv` en Debian/Ubuntu). No se probo en un Termux real.
+- Crear `./.venv` requiere el modulo `venv` (`python3.X-venv` en Debian/Ubuntu/Kali). Si falta, hay respaldos con `virtualenv` o `pip install --user` (ver seccion de Kali NetHunter). No se probo en un Termux real.
 - TikTok solo genera la URL del perfil; no consulta datos del perfil.
 - Info de Telefono necesita el formato internacional con `+` y codigo de pais (ej. `+12025550123`). Sin `+` se muestra "Numero no valido".
 - La ubicacion y el operador provienen de los metadatos de `phonenumbers`; pueden estar vacios o desactualizados (sobre todo para moviles con portabilidad).
@@ -133,6 +133,27 @@ Pedido del usuario: desarrollar las opciones de Telegram y WhatsApp y agregar un
 - Se reproduce al abrir el menu (`--menu` o sin opciones) solo si stdin y stdout son terminal (isatty) y no se paso `--no-anim`. Nunca con `--help`, `--version`, `--phone`, `--phoneinfoga`, `--telegram`, `--whatsapp` ni con salida redirigida.
 - `--anim` reproduce la animacion una vez y sale. `--no-anim` y `--anim` aparecen en `--help`.
 - Los imports de nivel superior siguen siendo solo de la biblioteca estandar (`time`, `textwrap`, `urllib`, `html.parser` se importan dentro de las funciones).
+
+## Kali NetHunter: falta `ensurepip` (actualizacion posterior)
+
+Problema visto en Kali NetHunter real (Python 3.13.9 sin `python3.13-venv`): `python -m venv .venv` fallaba con "ensurepip is not available", y el mensaje sugeria `sudo apt install python3-venv`, que en Kali Rolling intenta subir Python a 3.14 y falla por dependencias. Ademas, `python -m venv` dejaba un `./.venv` a medias. Resultado: 20 pruebas fallaban y Phone Info / WhatsApp / Sherlock / Maigret / Holehe no podian instalar `phonenumbers` ni las herramientas.
+
+Cambios en `cazadorrecon.py`:
+
+- **Mensaje con la version exacta:** `venv_package_name()` devuelve `python{major}.{minor}-venv` (p. ej. `python3.13-venv`). Si no hay forma de instalar, se muestra `sudo apt install python3.X-venv`, `o: sudo apt install python3-pip` y la opcion `virtualenv`. En Termux se indica `pkg install python`.
+- **Respaldos en `get_pip_python()`** cuando `python -m venv` falla o deja un `./.venv` sin pip:
+  1. `virtualenv -p <sys.executable> .venv`, si existe el comando virtualenv.
+  2. Si el Python del sistema tiene pip: `pip install --user <paquete>` (con `--break-system-packages` solo si hay `EXTERNALLY-MANAGED`, PEP 668). Despues se agrega el site-packages de usuario a `sys.path` para poder importar `phonenumbers`.
+  3. Si nada funciona: se borra el `./.venv` a medias (`shutil.rmtree`) y se devuelve `None`. No se reintenta en la misma ejecucion y nunca se imprime `[OK]`.
+- **`find_tool()`** tambien busca en `site.USER_BASE/bin` (y Scripts en Windows) y en `~/.local/bin`, para encontrar sherlock, maigret y holehe instalados con `--user` aunque `~/.local/bin` no este en el `PATH`.
+- Los imports de nivel superior siguen siendo solo de la biblioteca estandar (`site` se importa dentro de las funciones) y no se usa `shell=True`.
+
+Cambios en las pruebas:
+
+- Las pruebas de Phone Info, WhatsApp y auto-instalacion ya no dependen del pip/venv del equipo: usan `phonenumbers` solo si ya esta disponible (si no, se omiten con un motivo en espanol) y simulan `get_pip_python`. Asi no lanzan instalaciones reales.
+- `test_network_failure` de PhoneInfoga simula que phoneinfoga no esta instalado (fallaba si el equipo ya lo tenia en `/usr/local/bin`).
+- `BaseCase` reinicia `_VENV_FAILED` y `_PIP_USER_FALLBACK` entre pruebas.
+- Nuevas pruebas (`TestKaliEnsurepipFallback`): nombre versionado `pythonX.Y-venv`, limpieza del `./.venv` a medias y sin reintentos, respaldo con virtualenv, respaldo `pip install --user --break-system-packages`, site-packages de usuario y busqueda en `~/.local/bin`.
 
 ## Roadmap sugerido
 1. (Hecho) WhatsApp OSINT y Telegram OSINT implementados.

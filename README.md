@@ -33,6 +33,23 @@ python3 cazadorrecon.py
 # pip install sherlock-project maigret holehe
 ```
 
+### Kali NetHunter (Android) y sistemas sin `python3-venv`
+
+En Kali Rolling, `sudo apt install python3-venv` puede fallar porque intenta actualizar `python3` a una version menor mas nueva. Instala el paquete de **tu** version de Python (mira `python3 --version`):
+
+```bash
+sudo apt install -y python3.13-venv     # cambia 3.13 por tu version (python3.X-venv)
+# alternativas:
+sudo apt install -y python3-pip         # permite `pip install --user`
+sudo apt install -y virtualenv
+```
+
+Si falta `ensurepip` (el paquete `python3.X-venv`) y no se puede crear `./.venv`, CazadorRecon prueba en orden:
+
+1. Crear `./.venv` con `virtualenv`, si el comando `virtualenv` existe.
+2. Usar el pip del Python del sistema con `pip install --user` (agrega `--break-system-packages` si el sistema aplica PEP 668). Los ejecutables instalados asi quedan en `~/.local/bin`, y CazadorRecon los encuentra aunque esa carpeta no este en el `PATH`.
+3. Si nada de eso esta disponible, borra el `./.venv` a medias y muestra `sudo apt install python3.X-venv` con tu version exacta, sin imprimir `[OK]`.
+
 No hace falta ejecutar `pip install` antes: basta con `git clone` y abrir el programa. `requirements.txt` queda disponible para instalar las dependencias de Python (`requests`, `phonenumbers`, `holehe`) manualmente si se prefiere (`pip install -r requirements.txt`).
 (`holehe` tambien se usa como comando externo desde el menu.)
 
@@ -43,12 +60,13 @@ Al elegir una opcion del menu cuya herramienta falte, CazadorRecon la instala so
 - **Sherlock, Maigret, Holehe:** `pip install sherlock-project|maigret|holehe`, mostrando `[*] Instalando dependencias para '<tool>'...`.
   - Se usa el pip del Python actual si puede instalar paquetes (entorno virtual, Termux).
   - Si el Python del sistema no tiene pip o bloquea instalaciones (Debian/Ubuntu, PEP 668), CazadorRecon crea solo el entorno local `./.venv` junto al script, instala ahi y encuentra esas herramientas y librerias despues. Por eso en Linux se recomienda tener `python3-venv`.
+  - Si `python -m venv` falla (por ejemplo, falta `ensurepip` porque no esta `python3.X-venv`), prueba `virtualenv` y despues `pip install --user` con el pip del sistema. Ver la seccion de Kali NetHunter mas arriba.
   - En Termux, si `python -m venv` no esta disponible, instala `python`.
 - **HTTrack:** Termux `pkg install -y httrack`; Debian/Ubuntu `apt-get install -y httrack` (con `sudo -n` si no eres root); macOS `brew install httrack`.
 - **Info de Telefono:** si falta `phonenumbers`, se instala con `pip` y se reintenta.
 - **PhoneInfoga:** descarga la ultima version desde [GitHub releases](https://github.com/sundowndev/phoneinfoga/releases) (archivo `.tar.gz` para tu sistema y arquitectura), verifica el SHA256 contra `phoneinfoga_checksums.txt`, extrae solo el binario `phoneinfoga` a `bin/` junto al script y comprueba que se ejecuta. PhoneInfoga v2 es un binario de Go, no un paquete de pip.
 
-Tambien encuentra herramientas instaladas dentro de `.venv/bin` aunque ejecutes `.venv/bin/python cazadorrecon.py` sin activar el entorno.
+Tambien encuentra herramientas instaladas dentro de `.venv/bin` aunque ejecutes `.venv/bin/python cazadorrecon.py` sin activar el entorno. Tambien busca en `~/.local/bin` (instalaciones con `pip install --user`).
 
 Si la instalacion falla (sin internet, sin permisos de administrador, sin gestor de paquetes), se muestra el comando manual y se vuelve al menu sin errores.
 

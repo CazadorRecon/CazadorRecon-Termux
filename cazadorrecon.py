@@ -132,6 +132,7 @@ def find_tool(binary):
     exe_dir = Path(sys.executable).parent
     folders = [exe_dir, exe_dir / "Scripts", PROJECT_VENV / "bin", PROJECT_VENV / "Scripts",
                LOCAL_BIN_DIR]
+    folders += _user_bin_dirs()
     for folder in folders:
         for name in candidates:
             candidate = folder / name
@@ -150,6 +151,8 @@ find_binary = find_tool
 
 PROJECT_VENV = SCRIPT_DIR / ".venv"
 _VENV_FAILED = False
+# True si se usa 'pip install --user' con el pip del sistema (respaldo sin venv).
+_PIP_USER_FALLBACK = False
 
 
 def _venv_python(venv_dir):
@@ -157,6 +160,44 @@ def _venv_python(venv_dir):
     if os.name == "nt":
         return venv_dir / "Scripts" / "python.exe"
     return venv_dir / "bin" / "python"
+
+
+def _user_base():
+    import site
+    base = getattr(site, "USER_BASE", None)
+    if base:
+        return Path(base)
+    return Path.home() / ".local"
+
+
+def _user_bin_dirs():
+    """Carpetas donde pip deja ejecutables instalados con --user (~/.local/bin en Linux)."""
+    try:
+        base = _user_base()
+    except Exception:
+        base = Path.home() / ".local"
+    dirs = [base / "bin", base / "Scripts"]
+    if os.name == "nt":
+        dirs.append(base / f"Python{sys.version_info.major}{sys.version_info.minor}" / "Scripts")
+    home_local = Path.home() / ".local" / "bin"
+    if home_local not in dirs:
+        dirs.append(home_local)
+    return dirs
+
+
+def _user_site_packages():
+    import site
+    try:
+        return Path(site.getusersitepackages())
+    except Exception:
+        return None
+
+
+def add_user_site_to_path():
+    """Permite importar paquetes instalados con 'pip install --user'."""
+    d = _user_site_packages()
+    if d is not None and d.is_dir() and str(d) not in sys.path:
+        sys.path.append(str(d))
 
 
 def _project_site_packages():
@@ -175,6 +216,8 @@ def add_project_venv_to_path():
     for d in _project_site_packages():
         if str(d) not in sys.path:
             sys.path.append(str(d))
+    if _PIP_USER_FALLBACK:
+        add_user_site_to_path()
 
 
 def _in_venv():
@@ -202,7 +245,7 @@ def _pip_usable(python):
 
 
 def _externally_managed():
-    """True si el Python del sistema bloquea 'pip install' (PEP 668, p. ej. Debian/Ubuntu)."""
+    """True si el Python del sistema bloquea 'pip install' (PEP 668, p. ej. Debian/Ubuntu/Kali)."""
     if _in_venv():
         return False
     import sysconfig
@@ -213,32 +256,97 @@ def _externally_managed():
     return False
 
 
+def venv_package_name():
+    """Paquete Debian/Ubuntu/Kali con ensurepip para ESTA version de Python (p. ej. python3.13-venv)."""
+    return f"python{sys.version_info.major}.{sys.version_info.minor}-venv"
+
+
+def _project_venv_ready():
+    vpy = _venv_python(PROJECT_VENV)
+    return vpy.exists() and _pip_usable(vpy)
+
+
+def _remove_broken_project_venv():
+    """Borra un ./.venv a medias (p. ej. creado sin ensurepip) para no confundirlo con uno funcional."""
+    if PROJECT_VENV.exists() and not _project_venv_ready():
+        shutil.rmtree(PROJECT_VENV, ignore_errors=True)
+
+
+def _try_create_venv():
+    try:
+        rc = subprocess.run([sys.executable, "-m", "venv", str(PROJECT_VENV)], check=False).returncode
+    except OSError:
+        rc = -1
+    return rc == 0 and _project_venv_ready()
+
+
+def _try_create_virtualenv():
+    """Respaldo: crea ./.venv con el ejecutable 'virtualenv' si esta instalado."""
+    exe = shutil.which("virtualenv")
+    if not exe:
+        return False
+    print("[*] 'python -m venv' no funciono; intentando crear el entorno con virtualenv...", flush=True)
+    _remove_broken_project_venv()
+    try:
+        rc = subprocess.run([exe, "-p", sys.executable, str(PROJECT_VENV)], check=False).returncode
+    except OSError:
+        rc = -1
+    return rc == 0 and _project_venv_ready()
+
+
+def _print_venv_help():
+    pkg = venv_package_name()
+    if is_termux():
+        print("[!] No se pudo preparar un entorno para instalar dependencias. En Termux: pkg install python")
+        return
+    print(f"[!] No se pudo crear el entorno .venv. En Debian/Ubuntu/Kali instala: sudo apt install {pkg}")
+    print("[i] o: sudo apt install python3-pip  (asi se puede usar 'pip install --user' como alternativa)")
+    print("[i] otra opcion: sudo apt install virtualenv  (o pipx/pip install virtualenv)")
+
+
 def get_pip_python():
     """
     Devuelve la ruta del interprete cuyo pip se usara para instalar dependencias.
     - Si el Python actual tiene pip y puede instalar (venv, Termux, etc.), se usa ese.
     - Si no (sin pip, o Python del sistema 'externally managed'), se usa/crea
-      el entorno ./.venv junto al script. Devuelve None si no se puede preparar.
+      el entorno ./.venv junto al script.
+    - Si 'python -m venv' falla (p. ej. falta ensurepip / python3.X-venv en Kali):
+        1) se intenta crear ./.venv con 'virtualenv' si existe;
+        2) si el Python del sistema tiene pip, se usa 'pip install --user'
+           (con --break-system-packages si aplica PEP 668).
+    - Si nada funciona, borra el ./.venv a medias y devuelve None (sin reintentar
+      en la misma ejecucion).
     """
-    global _VENV_FAILED
+    global _VENV_FAILED, _PIP_USER_FALLBACK
     if _pip_usable(sys.executable) and not _externally_managed():
         return sys.executable
 
-    vpy = _venv_python(PROJECT_VENV)
-    if not (vpy.exists() and _pip_usable(vpy)):
-        if _VENV_FAILED:
-            return None
-        print(f"[*] Preparando entorno local en {PROJECT_VENV} ...", flush=True)
-        try:
-            rc = subprocess.run([sys.executable, "-m", "venv", str(PROJECT_VENV)], check=False).returncode
-        except OSError:
-            rc = -1
-        if rc != 0 or not (vpy.exists() and _pip_usable(vpy)):
-            _VENV_FAILED = True
-            print("[!] No se pudo crear el entorno .venv. En Debian/Ubuntu instala: sudo apt install python3-venv")
-            return None
-    add_project_venv_to_path()
-    return str(vpy)
+    if _project_venv_ready():
+        add_project_venv_to_path()
+        return str(_venv_python(PROJECT_VENV))
+
+    if _PIP_USER_FALLBACK:
+        return sys.executable
+    if _VENV_FAILED:
+        return None
+
+    print(f"[*] Preparando entorno local en {PROJECT_VENV} ...", flush=True)
+    if _try_create_venv() or _try_create_virtualenv():
+        add_project_venv_to_path()
+        return str(_venv_python(PROJECT_VENV))
+
+    _remove_broken_project_venv()
+
+    if _pip_usable(sys.executable):
+        _PIP_USER_FALLBACK = True
+        print("[*] No se pudo crear .venv; se usara el pip del sistema con --user "
+              f"(paquetes en {_user_base()}).", flush=True)
+        add_user_site_to_path()
+        return sys.executable
+
+    _VENV_FAILED = True
+    _print_venv_help()
+    return None
 
 
 def pip_install(package):
@@ -246,7 +354,13 @@ def pip_install(package):
     python = get_pip_python()
     if python is None:
         return -1
-    rc = _run_install([python, "-m", "pip", "install", package])
+    cmd = [python, "-m", "pip", "install"]
+    if _PIP_USER_FALLBACK and os.path.abspath(python) == os.path.abspath(sys.executable):
+        cmd.append("--user")
+        if _externally_managed():
+            cmd.append("--break-system-packages")
+    cmd.append(package)
+    rc = _run_install(cmd)
     add_project_venv_to_path()
     return rc
 
