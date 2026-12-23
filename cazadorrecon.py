@@ -870,14 +870,14 @@ def run_whatsapp(phone=None, check_web=True):
     tenga WhatsApp. Devuelve el dict del reporte o None si el numero no es valido.
     """
     if phone is None:
-        phone = input("Telefono (formato internacional, ej. +12025550123): ")
+        phone = input("Telefono (ej. +12025550123 o 12025550123): ")
     raw = (phone or "").strip()
     if not raw:
         print("[!] El numero de telefono no puede estar vacio.")
         return None
     if normalize_phone_arg(raw) is None:
         print(f"[!] Numero no valido: '{_clean_text(raw, 60)}'.")
-        print("[i] Usa formato internacional con codigo de pais, por ejemplo: +12025550123")
+        print("[i] Usa el codigo de pais y solo digitos, por ejemplo: +12025550123 o 12025550123")
         return None
 
     info = phone_lookup(raw, save=False)
@@ -1288,10 +1288,18 @@ def phone_lookup(phone, save=True):
         print("[!] El numero de telefono no puede estar vacio.")
         return None
 
+    # Solo caracteres de telefono; agrega '+' si falta. Letras, ';' u opciones se rechazan.
+    number = normalize_phone_arg(raw)
+    if number is None:
+        print(f"[!] Numero no valido: '{_clean_text(raw, 60)}'.")
+        print("[i] Usa el codigo de pais y solo digitos, por ejemplo: +12025550123 o 12025550123")
+        return None
+    _note_added_plus(raw, number)
+
     try:
-        parsed = phonenumbers.parse(raw, None)
+        parsed = phonenumbers.parse(number, None)
     except phonenumbers.NumberParseException as e:
-        print(f"[!] Numero no valido: '{raw}'.")
+        print(f"[!] Numero no valido: '{_clean_text(raw, 60)}'.")
         print("[i] Usa formato internacional con codigo de pais, por ejemplo: +12025550123")
         print(f"[i] Detalle: {e}")
         return None
@@ -1349,29 +1357,38 @@ def _phone_type_name(phonenumbers, ntype):
 def normalize_phone_arg(phone):
     """
     Valida un numero para pasarlo como argumento. Devuelve el numero limpio
-    (solo '+' inicial y digitos) o None si no es valido o parece una opcion/inyeccion.
+    (siempre con '+' inicial y solo digitos) o None si no es valido o parece una
+    opcion/inyeccion. Si la entrada solo tiene caracteres de telefono pero no
+    empieza con '+', se agrega el '+' automaticamente.
     """
     raw = (phone or "").strip()
     if not raw or raw.startswith("-"):
         return None
     if not re.fullmatch(r"\+?[0-9\s().\-]+", raw):
         return None
-    cleaned = ("+" if raw.startswith("+") else "") + re.sub(r"\D", "", raw)
-    digits = cleaned.lstrip("+")
+    digits = re.sub(r"\D", "", raw)
     if not (5 <= len(digits) <= 15):
         return None
-    return cleaned
+    return "+" + digits
+
+
+def _note_added_plus(phone, number):
+    """Avisa en pantalla cuando se agrego el '+' inicial automaticamente."""
+    raw = (phone or "").strip()
+    if number and raw and not raw.startswith("+"):
+        print(f"[i] Sin '+': usando {number}")
 
 
 def run_phoneinfoga(phone=None):
     """Ejecuta 'phoneinfoga scan -n <numero>' y guarda la salida en results/phoneinfoga/."""
     if phone is None:
-        phone = input("Telefono (formato internacional, ej. +12025550123): ")
+        phone = input("Telefono (ej. +12025550123 o 12025550123): ")
     number = normalize_phone_arg(phone)
     if number is None:
-        print(f"[!] Numero no valido: '{(phone or '').strip()}'.")
-        print("[i] Usa formato internacional con codigo de pais, por ejemplo: +12025550123")
+        print(f"[!] Numero no valido: '{_clean_text((phone or '').strip(), 60)}'.")
+        print("[i] Usa el codigo de pais y solo digitos, por ejemplo: +12025550123 o 12025550123")
         return False
+    _note_added_plus(phone, number)
 
     binary = ensure_tool("phoneinfoga")
     if not binary:
@@ -1508,7 +1525,7 @@ def text_menu():
         elif choice == "7":
             web_downloader()
         elif choice == "8":
-            phone_lookup(input("Telefono (formato internacional, ej. +12025550123): "))
+            phone_lookup(input("Telefono (ej. +12025550123 o 12025550123): "))
         elif choice == "9":
             run_phoneinfoga()
         elif choice == "10":
@@ -1952,7 +1969,7 @@ def build_parser():
     parser.add_argument("--no-auto-install", action="store_true",
                         help="no instala automaticamente las herramientas o librerias faltantes")
     parser.add_argument("--phone", metavar="NUMERO",
-                        help="muestra informacion de un telefono (formato internacional, ej. +12025550123)")
+                        help="muestra informacion de un telefono (ej. +12025550123 o 12025550123; el + se agrega solo)")
     parser.add_argument("--phoneinfoga", metavar="NUMERO",
                         help="escanea un telefono con PhoneInfoga (se instala solo si falta)")
     parser.add_argument("--telegram", metavar="USUARIO",

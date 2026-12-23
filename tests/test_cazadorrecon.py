@@ -960,7 +960,9 @@ class TestPhoneInfogaInstall(BaseCase):
 class TestRunPhoneInfoga(BaseCase):
     def test_normalize(self):
         self.assertEqual(cz.normalize_phone_arg("+1 (202) 555-0123"), "+12025550123")
-        self.assertEqual(cz.normalize_phone_arg("2025550123"), "2025550123")
+        self.assertEqual(cz.normalize_phone_arg("2025550123"), "+2025550123")
+        self.assertEqual(cz.normalize_phone_arg("12025550123"), "+12025550123")
+        self.assertEqual(cz.normalize_phone_arg("1 (202) 555-0123"), "+12025550123")
         for bad in ["", "   ", "--help", "-n", "'; echo PWNED; #'", "abc", "+12", "1" * 16, "+1 202 555 0123; ls"]:
             with self.subTest(bad=bad):
                 self.assertIsNone(cz.normalize_phone_arg(bad))
@@ -1985,3 +1987,124 @@ class TestOpenPdf(BaseCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAutoPlusPhone(BaseCase):
+    """El '+' inicial se agrega solo cuando falta, sin aceptar entradas peligrosas."""
+
+    BAD = ["", "   ", "abc", "123;id", "'; echo PWNED; #'", "$(id)", "--help", "-n",
+           "-12025550123", "  -12025550123", "++12025550123", "+1202555O123", "12a34",
+           "12025550123 && id", "12025550123|id", "`id`", "1234", "1" * 16]
+
+    def test_normalize_adds_plus(self):
+        self.assertEqual(cz.normalize_phone_arg("12025550123"), "+12025550123")
+        self.assertEqual(cz.normalize_phone_arg("1 (202) 555-0123"), "+12025550123")
+        self.assertEqual(cz.normalize_phone_arg("1-202-555-0123"), "+12025550123")
+        self.assertEqual(cz.normalize_phone_arg("1.202.555.0123"), "+12025550123")
+        self.assertEqual(cz.normalize_phone_arg("  12025550123  "), "+12025550123")
+
+    def test_normalize_keeps_existing_plus(self):
+        self.assertEqual(cz.normalize_phone_arg("+12025550123"), "+12025550123")
+        self.assertEqual(cz.normalize_phone_arg("+1 (202) 555-0123"), "+12025550123")
+
+    def test_normalize_rejects_bad(self):
+        for bad in self.BAD:
+            with self.subTest(bad=bad):
+                self.assertIsNone(cz.normalize_phone_arg(bad))
+
+    @with_phonenumbers
+    def test_phone_lookup_without_plus(self):
+        for given in ("12025550123", "1 (202) 555-0123"):
+            with self.subTest(given=given):
+                info, out = self.capture(cz.phone_lookup, given)
+                self.assertIsNotNone(info)
+                self.assertEqual(info["e164"], "+12025550123")
+                self.assertEqual(info["entrada"], given)
+                self.assertTrue(info["valido"])
+                self.assertIn("Sin '+': usando +12025550123", out)
+                self.assertNotIn("++", out)
+
+    @with_phonenumbers
+    def test_phone_lookup_with_plus_no_note(self):
+        info, out = self.capture(cz.phone_lookup, "+12025550123")
+        self.assertEqual(info["e164"], "+12025550123")
+        self.assertNotIn("Sin '+'", out)
+        self.assertNotIn("++", out)
+
+    @with_phonenumbers
+    def test_phone_lookup_rejects_bad(self):
+        for bad in self.BAD:
+            with self.subTest(bad=bad):
+                info, out = self.capture(cz.phone_lookup, bad)
+                self.assertIsNone(info)
+                self.assertNotIn("Traceback", out)
+                self.assertNotIn("Sin '+'", out)
+
+    @unittest.skipIf(PHONENUMBERS is None, NO_PHONENUMBERS)
+    def test_cli_phone_without_plus(self):
+        tmp = tempfile.mkdtemp()
+        with mock.patch.dict(os.environ, {"_TEST_RESULTS": tmp}):
+            p = run_cli("--phone", "12025550123")
+            q = run_cli("--phone", "1 (202) 555-0123")
+        for r in (p, q):
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertIn("+1 202-555-0123", r.stdout)
+            self.assertIn("Sin '+': usando +12025550123", r.stdout)
+
+    @unittest.skipIf(PHONENUMBERS is None, NO_PHONENUMBERS)
+    def test_cli_bad_inputs_exit_1(self):
+        for flag in ("--phone", "--whatsapp", "--phoneinfoga"):
+            for bad in ("abc", "123;id", "--help", "-12025550123"):
+                with self.subTest(flag=flag, bad=bad):
+                    p = run_cli(flag + "=" + bad)
+                    self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                    self.assertNotIn("Traceback", p.stdout + p.stderr)
+
+    @with_phonenumbers
+    def test_whatsapp_without_plus(self):
+        for given in ("12025550123", "1 (202) 555-0123"):
+            with self.subTest(given=given),                  mock.patch.object(cz, "_whatsapp_public_check", return_value=dict(WA_OK)) as chk:
+                data, out = self.capture(cz.run_whatsapp, given)
+                self.assertIsNotNone(data)
+                chk.assert_called_once_with("12025550123")
+                self.assertIn("https://wa.me/12025550123", out)
+                self.assertIn("Sin '+': usando +12025550123", out)
+                self.assertEqual(out.count("Sin '+'"), 1)
+                self.assertNotIn("++", out)
+
+    @with_phonenumbers
+    def test_whatsapp_rejects_bad(self):
+        for bad in self.BAD:
+            with self.subTest(bad=bad), mock.patch.object(cz, "_whatsapp_public_check") as chk:
+                data, out = self.capture(cz.run_whatsapp, bad)
+                self.assertIsNone(data)
+                chk.assert_not_called()
+                self.assertNotIn("wa.me", out)
+                self.assertNotIn("Traceback", out)
+
+    def test_phoneinfoga_without_plus(self):
+        completed = subprocess.CompletedProcess([], 0, stdout="Results for local\n", stderr="")
+        for given in ("12025550123", "1 (202) 555-0123"):
+            with self.subTest(given=given),                  mock.patch.object(cz, "ensure_tool", return_value="/x/bin/phoneinfoga"),                  mock.patch.object(cz.subprocess, "run", return_value=completed) as run:
+                ok, out = self.capture(cz.run_phoneinfoga, given)
+                self.assertTrue(ok)
+                self.assertEqual(run.call_args.args[0], ["/x/bin/phoneinfoga", "scan", "-n", "+12025550123"])
+                self.assertIn("Sin '+': usando +12025550123", out)
+                self.assertNotIn("++", out)
+
+    def test_phoneinfoga_with_plus_no_note(self):
+        completed = subprocess.CompletedProcess([], 0, stdout="Results\n", stderr="")
+        with mock.patch.object(cz, "ensure_tool", return_value="/x/bin/phoneinfoga"),              mock.patch.object(cz.subprocess, "run", return_value=completed) as run:
+            ok, out = self.capture(cz.run_phoneinfoga, "+12025550123")
+        self.assertTrue(ok)
+        self.assertEqual(run.call_args.args[0][-1], "+12025550123")
+        self.assertNotIn("Sin '+'", out)
+
+    def test_phoneinfoga_rejects_bad(self):
+        for bad in self.BAD:
+            with self.subTest(bad=bad),                  mock.patch.object(cz, "ensure_tool") as ens,                  mock.patch.object(cz.subprocess, "run") as run:
+                ok, out = self.capture(cz.run_phoneinfoga, bad)
+                self.assertFalse(ok)
+                ens.assert_not_called()
+                run.assert_not_called()
+                self.assertIn("Numero no valido", out)

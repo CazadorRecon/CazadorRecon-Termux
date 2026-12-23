@@ -84,7 +84,7 @@ Pedido del usuario: "Puedes agregar phoneinfoga".
 - La instalacion automatica de HTTrack no se probo en Termux ni macOS.
 - Crear `./.venv` requiere el modulo `venv` (`python3.X-venv` en Debian/Ubuntu/Kali). Si falta, hay respaldos con `virtualenv` o `pip install --user` (ver seccion de Kali NetHunter). No se probo en un Termux real.
 - TikTok solo genera la URL del perfil; no consulta datos del perfil.
-- Info de Telefono necesita el formato internacional con `+` y codigo de pais (ej. `+12025550123`). Sin `+` se muestra "Numero no valido".
+- Info de Telefono, WhatsApp OSINT y PhoneInfoga necesitan el codigo de pais (ej. `+12025550123`). Si falta el `+` inicial (ej. `12025550123` o `1 (202) 555-0123`), se agrega solo y se muestra `[i] Sin '+': usando +12025550123`. Letras, opciones (`--help`), numeros que empiezan con `-` o caracteres de shell se siguen rechazando.
 - La ubicacion y el operador provienen de los metadatos de `phonenumbers`; pueden estar vacios o desactualizados (sobre todo para moviles con portabilidad).
 - Los helpers de proxies/Tor no estan conectados a ninguna opcion del menu.
 - No se probo en un dispositivo Termux real; las pruebas se ejecutaron en Linux con Python 3.13.

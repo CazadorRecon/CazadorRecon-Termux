@@ -85,6 +85,7 @@ python cazadorrecon.py --phone +12025550123   # info de un telefono sin abrir el
 python cazadorrecon.py --phoneinfoga +12025550123   # escaneo con PhoneInfoga
 python cazadorrecon.py --telegram telegram          # Telegram OSINT (usuario, @usuario o https://t.me/usuario)
 python cazadorrecon.py --whatsapp +12025550123      # WhatsApp OSINT (datos del numero y enlaces wa.me)
+# Si omites el "+" (ej. 12025550123), se agrega automaticamente en --phone, --whatsapp y --phoneinfoga.
 python cazadorrecon.py --anim                       # muestra la animacion de inicio una vez y sale
 python cazadorrecon.py --no-anim                    # abre el menu sin la animacion de inicio
 python cazadorrecon.py --version
