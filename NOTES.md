@@ -196,3 +196,15 @@ Pedido del usuario: reforzar la busqueda en redes grandes (Instagram, Facebook, 
 - **Pivote**: SHA-256 y MD5 funcionan en `https://en.gravatar.com/<hash>.json`; 404 devuelve `"User not found"`.
 - Archivos nuevos en `results/user_scanner/`, `results/ignorant/`, `results/pivot/` (ignorados por git).
 - Pruebas nuevas: `TestInputValidationNew`, `TestUserScanner`, `TestIgnorant`, `TestEmailPivot`, `TestNewMenuNumbering`; se actualizaron las pruebas que salian con la opcion 10.
+
+## Imagen de Perfil + Busqueda Inversa (actualizacion posterior)
+
+Pedido del usuario: descargar fotos de perfil publicas y buscar imagenes similares en la web.
+
+- **Menu:** se agrego 13 Imagen de Perfil + Busqueda Inversa; Salir pasa a 14. Las opciones 1-12 no cambian.
+- **CLI:** `--image FUENTE` y `--image-type {auto,telegram,gravatar,github,url,file}` (por defecto `auto`).
+- **SerpApi Image API** (verificado en https://serpapi.com/image-api): `POST https://serpapi.com/image` con `multipart/form-data`; el campo del archivo se llama **`image`** (no `file`) y `api_key` se envia como campo del formulario (`-F "image=@..." -F "api_key=..."`). Tipos aceptados: JPG/JPEG, PNG, WebP. Tamano maximo **500 KB**. La respuesta JSON trae `image_id`, que caduca a los 10 minutos. Segun https://serpapi.com/google-lens-api, `image_id` sustituye a `url` en `engine=google_lens`.
+- **SSRF:** se validan esquema, credenciales en la URL, IPs literales y resolucion DNS, y cada redireccion. Excepcion: `198.18.0.0/15` (RFC 2544) no se bloquea porque algunos proxies/DNS de salida ("fake-ip") lo usan para representar hosts publicos.
+- **Gravatar 404:** se informa sin fallar, se guardan `.txt` y `.pdf` con los enlaces de subida manual (sin el correo, solo el hash parcial) y el codigo de salida es 1.
+- Archivos nuevos en `results/images/` (ignorado por git).
+- Pruebas nuevas: `TestImageHelpers`, `TestImageDownloads`, `TestSerpApiImage`, `TestImageMenuCli` (red simulada, clave ficticia `fake-serpapi-key`); se actualizaron las pruebas que salian con la opcion 13.

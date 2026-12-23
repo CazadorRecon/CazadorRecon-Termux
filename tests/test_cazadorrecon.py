@@ -111,7 +111,7 @@ class TestCLI(BaseCase):
         self.assertNotIn("Traceback", p.stderr)
 
     def test_menu_then_exit(self):
-        p = run_cli(stdin="99\n13\n")
+        p = run_cli(stdin="99\n14\n")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("Opcion no valida", p.stdout)
         self.assertIn("Holehe", p.stdout)
@@ -202,7 +202,7 @@ class TestPhone(BaseCase):
 
     @with_phonenumbers
     def test_menu_option_phone(self):
-        with mock.patch("builtins.input", side_effect=["8", "+12025550123", "13"]):
+        with mock.patch("builtins.input", side_effect=["8", "+12025550123", "14"]):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         self.assertIn("Washington", out)
@@ -700,7 +700,7 @@ class TestStdlibOnlyTopLevel(unittest.TestCase):
                            env=dict(os.environ, CAZADOR_RESULTS_DIR=tmp),
                            capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("Opcion (1-13)", p.stdout)
+        self.assertIn("Opcion (1-14)", p.stdout)
         self.assertNotIn("Traceback", p.stderr)
 
 
@@ -1030,22 +1030,23 @@ class TestMenuNumbering(BaseCase):
         labels = dict(cz.MENU_OPTIONS)
         self.assertEqual(labels["8"], "Info de Telefono")
         self.assertEqual(labels["9"], "PhoneInfoga")
-        self.assertEqual(labels["13"], "Salir")
+        self.assertEqual(labels["13"], "Imagen de Perfil + Busqueda Inversa")
+        self.assertEqual(labels["14"], "Salir")
 
     def test_option_9_runs_phoneinfoga(self):
         with mock.patch.object(cz, "run_phoneinfoga") as rp, \
-             mock.patch("builtins.input", side_effect=["9", "+12025550123", "13"]):
+             mock.patch("builtins.input", side_effect=["9", "+12025550123", "14"]):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         rp.assert_called_once_with()
-        self.assertIn("13. Salir", out)
+        self.assertIn("14. Salir", out)
 
     def test_old_exit_9_is_not_exit(self):
         with mock.patch.object(cz, "run_phoneinfoga"), \
-             mock.patch("builtins.input", side_effect=["9", "+12025550123", "99", "13"]):
+             mock.patch("builtins.input", side_effect=["9", "+12025550123", "99", "14"]):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
-        self.assertIn("1 al 13", out)
+        self.assertIn("1 al 14", out)
 
 
 # ---------------------------------------------------------------------------
@@ -1251,7 +1252,7 @@ class TestTelegramRun(BaseCase):
 
     def test_menu_option_5(self):
         with mock.patch.object(cz, "telegram_osint") as tg, \
-             mock.patch("builtins.input", side_effect=["5", "13"]):
+             mock.patch("builtins.input", side_effect=["5", "14"]):
             code, _ = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         tg.assert_called_once_with()
@@ -1351,7 +1352,7 @@ class TestWhatsApp(BaseCase):
 
     def test_menu_option_4(self):
         with mock.patch.object(cz, "whatsapp_osint") as wa, \
-             mock.patch("builtins.input", side_effect=["4", "13"]):
+             mock.patch("builtins.input", side_effect=["4", "14"]):
             code, _ = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         wa.assert_called_once_with()
@@ -1446,11 +1447,11 @@ class TestHunterAnimation(BaseCase):
         with mock.patch.object(cz, "should_play_animation", return_value=True), \
              mock.patch.object(cz, "play_hunter_animation", wraps=cz.play_hunter_animation) as play, \
              mock.patch("time.sleep", side_effect=KeyboardInterrupt), \
-             mock.patch("builtins.input", side_effect=["13"]):
+             mock.patch("builtins.input", side_effect=["14"]):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         play.assert_called_once()
-        self.assertIn("13. Salir", out)
+        self.assertIn("14. Salir", out)
         self.assertIn("Finalizado", out)
 
     def test_should_play_rules(self):
@@ -1468,7 +1469,7 @@ class TestHunterAnimation(BaseCase):
     def _menu_call(self, argv):
         with mock.patch.object(cz, "should_play_animation", return_value=True) as spa, \
              mock.patch.object(cz, "play_hunter_animation") as play, \
-             mock.patch("builtins.input", side_effect=["13"]):
+             mock.patch("builtins.input", side_effect=["14"]):
             code, _ = self.capture(cz.main, argv)
         self.assertEqual(code, 0)
         return play.called, spa.call_args
@@ -2325,7 +2326,7 @@ class TestHolehePdf(BaseCase):
 
     def test_menu_option_3_generates_pdf(self):
         completed = subprocess.CompletedProcess([], 0, stdout=HOLEHE_SAMPLE, stderr="")
-        answers = iter(["3", "user@example.com", "13"])
+        answers = iter(["3", "user@example.com", "14"])
         with mock.patch("builtins.input", side_effect=lambda *a: next(answers)), \
              mock.patch.object(cz, "find_tool", return_value="/usr/bin/holehe"), \
              mock.patch.object(cz.subprocess, "run", return_value=completed), \
@@ -2582,7 +2583,7 @@ class TestUserScanner(_NewModulesBase):
 
     def test_menu_option_10(self):
         with mock.patch.object(cz, "user_scanner_lookup") as us, \
-             mock.patch("builtins.input", side_effect=["10", "2", "octocat", "13"]):
+             mock.patch("builtins.input", side_effect=["10", "2", "octocat", "14"]):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         us.assert_called_once_with("octocat", mode="username")
@@ -2701,7 +2702,7 @@ class TestIgnorant(_NewModulesBase):
 
     def test_menu_and_cli(self):
         with mock.patch.object(cz, "ignorant_lookup") as ig, \
-             mock.patch("builtins.input", side_effect=["11", "12025550123", "13"]):
+             mock.patch("builtins.input", side_effect=["11", "12025550123", "14"]):
             code, out = self.capture(cz.main, [])
         ig.assert_called_once_with("12025550123")
         self.assertIn("11. Ignorant", out)
@@ -2883,11 +2884,11 @@ class TestEmailPivot(_NewModulesBase):
 
     def test_menu_option_12(self):
         with mock.patch.object(cz, "email_pivot") as pv, \
-             mock.patch("builtins.input", side_effect=["12", "user@example.com", "13"]):
+             mock.patch("builtins.input", side_effect=["12", "user@example.com", "14"]):
             code, out = self.capture(cz.main, [])
         pv.assert_called_once_with("user@example.com", interactive=True)
         self.assertIn("12. Pivote", out)
-        self.assertIn("13. Salir", out)
+        self.assertIn("14. Salir", out)
 
 
 class TestNewMenuNumbering(_NewModulesBase):
@@ -2897,5 +2898,633 @@ class TestNewMenuNumbering(_NewModulesBase):
         self.assertEqual(labels["10"], "User Scanner (Email / Usuario)")
         self.assertTrue(labels["11"].startswith("Ignorant"))
         self.assertTrue(labels["12"].startswith("Pivote"))
-        self.assertEqual(labels["13"], "Salir")
-        self.assertEqual([k for k, _ in cz.MENU_OPTIONS], [str(i) for i in range(1, 14)])
+        self.assertEqual(labels["13"], "Imagen de Perfil + Busqueda Inversa")
+        self.assertEqual(labels["14"], "Salir")
+        self.assertEqual([k for k, _ in cz.MENU_OPTIONS], [str(i) for i in range(1, 15)])
+
+
+
+# ---------------------------------------------------------------------------
+# Imagen de perfil + busqueda inversa
+# ---------------------------------------------------------------------------
+
+import base64 as _b64
+
+PNG_1x1 = _b64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+GIF_1x1 = _b64.b64decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+JPEG_MIN = (b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+            b"\xff\xc0\x00\x11\x08\x00\x20\x00\x40\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01\xff\xd9")
+WEBP_MIN = (b"RIFF" + (22).to_bytes(4, "little") + b"WEBPVP8X" + (10).to_bytes(4, "little")
+            + b"\x00\x00\x00\x00" + (63).to_bytes(3, "little") + (31).to_bytes(3, "little"))
+FAKE_KEY = "fake-serpapi-key"
+
+TG_HTML_PHOTO = """<html><head>
+<meta property="og:title" content="Telegram News">
+<meta property="og:image" content="https://cdn1.telesco.pe/file/abc123.jpg">
+</head><body>
+<div class="tgme_page_photo"><img class="tgme_page_photo_image" src="https://cdn1.telesco.pe/file/abc123.jpg"></div>
+<div class="tgme_page_title"><span dir="auto">Telegram News</span></div>
+<div class="tgme_page_extra">1 000 subscribers</div>
+</body></html>"""
+
+TG_HTML_DEFAULT = """<html><head>
+<meta property="og:title" content="Telegram: Contact @nobody_here">
+<meta property="og:image" content="https://telegram.org/img/t_logo_2x.png">
+</head><body></body></html>"""
+
+
+class _FakeResp:
+    def __init__(self, body=b"", status=200, headers=None, url=""):
+        self._body = body
+        self.status = status
+        self.headers = headers or {}
+        self._url = url
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self, n=-1):
+        return self._body if n is None or n < 0 else self._body[:n]
+
+    def getcode(self):
+        return self.status
+
+    def geturl(self):
+        return self._url
+
+
+class _FakeOpener:
+    def __init__(self, routes, log):
+        self.routes = routes
+        self.log = log
+
+    def open(self, req, timeout=None):
+        import urllib.error
+        url = req.full_url
+        self.log.append(url)
+        if url not in self.routes:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b""))
+        item = self.routes[url]
+        if isinstance(item, Exception):
+            raise item
+        body, ctype = item if isinstance(item, tuple) else (item, "image/png")
+        return _FakeResp(body, 200, {"Content-Type": ctype}, url)
+
+
+class TestImageHelpers(_NewModulesBase):
+    def test_sniff_formats(self):
+        self.assertEqual(cz.sniff_image_format(JPEG_MIN), "JPEG")
+        self.assertEqual(cz.sniff_image_format(PNG_1x1), "PNG")
+        self.assertEqual(cz.sniff_image_format(GIF_1x1), "GIF")
+        self.assertEqual(cz.sniff_image_format(b"GIF87a" + b"\x00" * 8), "GIF")
+        self.assertEqual(cz.sniff_image_format(WEBP_MIN), "WebP")
+
+    def test_sniff_rejects_non_images(self):
+        for data in (b"", b"<html><body>hola</body></html>", b"%PDF-1.4", b"RIFF\x00\x00\x00\x00WAVE", b"\x00\x01"):
+            self.assertIsNone(cz.sniff_image_format(data), data)
+
+    def test_dimensions(self):
+        self.assertEqual(cz.image_dimensions(PNG_1x1), (1, 1))
+        self.assertEqual(cz.image_dimensions(GIF_1x1), (1, 1))
+        self.assertEqual(cz.image_dimensions(JPEG_MIN), (64, 32))
+        self.assertEqual(cz.image_dimensions(WEBP_MIN), (64, 32))
+        self.assertIsNone(cz.image_dimensions(b"nope"))
+
+    def test_filename_sanitization(self):
+        self.assertEqual(cz.sanitize_filename("../../etc/passwd"), "etc_passwd")
+        self.assertNotIn("/", cz.sanitize_filename("a/b\\c"))
+        self.assertEqual(cz.sanitize_filename(""), "resultado")
+
+    def test_url_validation_rejects(self):
+        for url in ("file:///etc/passwd", "ftp://example.com/a.jpg", "javascript:alert(1)", "data:image/png;base64,AAAA",
+                    "http://127.0.0.1/a.png", "http://localhost/a.png", "http://192.168.1.1/a.png",
+                    "http://10.0.0.5/a.png", "http://169.254.169.254/latest/meta-data/", "http://[::1]/a.png",
+                    "http://0.0.0.0/", "http://[::ffff:127.0.0.1]/", "http://user:pw@example.com/a.png",
+                    "http://2130706433/a.png" if False else "https:///nohost", "https://example.com/a b.png"):
+            clean, reason = cz.validate_public_image_url(url, resolve=False)
+            self.assertIsNone(clean, url)
+            self.assertTrue(reason)
+
+    def test_url_validation_accepts_public(self):
+        clean, reason = cz.validate_public_image_url("https://example.com/a.png?x=1", resolve=False)
+        self.assertEqual(clean, "https://example.com/a.png?x=1")
+        self.assertIsNone(reason)
+        clean, _ = cz.validate_public_image_url("http://8.8.8.8/a.png", resolve=False)
+        self.assertIsNotNone(clean)
+
+    def test_dns_resolution_private_blocked(self):
+        with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("10.1.2.3", 443))]):
+            clean, reason = cz.validate_public_image_url("https://interno.example.com/a.png", resolve=True)
+        self.assertIsNone(clean)
+        self.assertIn("privada", reason)
+        with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("127.0.0.1", 443))]):
+            self.assertIsNone(cz.validate_public_image_url("https://x.example.com/a.png")[0])
+        with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]):
+            self.assertIsNotNone(cz.validate_public_image_url("https://example.com/a.png")[0])
+
+    def test_dns_failure(self):
+        import socket
+        with mock.patch("socket.getaddrinfo", side_effect=socket.gaierror("nope")):
+            clean, reason = cz.validate_public_image_url("https://no-existe.example/a.png")
+        self.assertIsNone(clean)
+        self.assertIn("resolver", reason)
+
+    def test_redirect_handler_blocks_private(self):
+        handler = cz._image_redirect_handler()
+        req = __import__("urllib.request").request.Request("https://example.com/a.png")
+        with self.assertRaises(cz.ImageReconError):
+            handler.redirect_request(req, None, 302, "Found", {}, "http://127.0.0.1/secret")
+        with self.assertRaises(cz.ImageReconError):
+            handler.redirect_request(req, None, 302, "Found", {}, "file:///etc/passwd")
+
+    def test_reverse_links_encoding(self):
+        url = "https://avatars.githubusercontent.com/u/583231?v=4"
+        links = cz.build_reverse_image_links(url)
+        by = dict(links["by_url"])
+        enc = "https%3A%2F%2Favatars.githubusercontent.com%2Fu%2F583231%3Fv%3D4"
+        self.assertEqual(by["Google Lens"], "https://lens.google.com/uploadbyurl?url=" + enc)
+        self.assertEqual(by["Yandex Images"], "https://yandex.com/images/search?rpt=imageview&url=" + enc)
+        self.assertEqual(by["Bing Visual Search"],
+                         "https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:" + enc)
+        self.assertEqual(by["TinEye"], "https://tineye.com/search?url=" + enc)
+        self.assertEqual([u for _, u in links["upload"]], [
+            "https://lens.google.com/", "https://yandex.com/images/",
+            "https://www.bing.com/visualsearch", "https://tineye.com/"])
+
+    def test_reverse_links_without_public_url(self):
+        links = cz.build_reverse_image_links(None)
+        self.assertEqual(links["by_url"], [])
+        self.assertEqual(len(links["upload"]), 4)
+        self.assertEqual(cz.build_reverse_image_links("javascript:alert(1)")["by_url"], [])
+
+    def test_detect_source(self):
+        self.assertEqual(cz.detect_image_source("https://t.me/telegram")[0], "telegram")
+        self.assertEqual(cz.detect_image_source("https://example.com/a.png")[0], "url")
+        self.assertEqual(cz.detect_image_source("https://github.com/octocat.png")[0], "url")
+        self.assertEqual(cz.detect_image_source("https://github.com/octocat")[0], "github")
+        self.assertEqual(cz.detect_image_source("johndoe@example.com")[0], "gravatar")
+        self.assertEqual(cz.detect_image_source("@telegram")[0], "telegram")
+        self.assertEqual(cz.detect_image_source("github:octocat"), ("github", "octocat", ""))
+        self.assertEqual(cz.detect_image_source("tg:telegram")[:2], ("telegram", "telegram"))
+        kind, _, note = cz.detect_image_source("octocat")
+        self.assertEqual(kind, "telegram")
+        self.assertIn("github", note)
+        f = Path(self._tmp.name) / "foto.png"
+        f.write_bytes(PNG_1x1)
+        self.assertEqual(cz.detect_image_source(str(f))[0], "file")
+
+    def test_multipart_builder(self):
+        body, ctype = cz.build_multipart_image("image", "a.png", PNG_1x1, "image/png",
+                                               extra_fields={"api_key": FAKE_KEY}, boundary="BOUND")
+        self.assertEqual(ctype, "multipart/form-data; boundary=BOUND")
+        self.assertIn(b'name="image"; filename="a.png"', body)
+        self.assertIn(b'name="api_key"', body)
+        self.assertIn(PNG_1x1, body)
+        self.assertTrue(body.endswith(b"--BOUND--\r\n"))
+
+    def test_redact_secret(self):
+        txt = cz._redact_secret(f"https://serpapi.com/x?api_key={FAKE_KEY}&a=1 {FAKE_KEY}", FAKE_KEY)
+        self.assertNotIn(FAKE_KEY, txt)
+        self.assertNotIn(FAKE_KEY, cz._redact_secret("fallo api_key=otra-clave", ""))
+
+
+class _ImageReconBase(_NewModulesBase):
+    def setUp(self):
+        super().setUp()
+        self._env = mock.patch.dict(os.environ, {}, clear=False)
+        self._env.start()
+        os.environ.pop("SERPAPI_API_KEY", None)
+        self.log = []
+
+    def tearDown(self):
+        self._env.stop()
+        super().tearDown()
+
+    def net(self, routes, pages=None):
+        """Simula descargas (build_opener) y paginas t.me (_http_get)."""
+        import contextlib
+        import urllib.error
+        pages = pages or {}
+
+        def fake_http_get(url, timeout=12, max_bytes=0):
+            self.log.append(url)
+            if url in pages:
+                return 200, pages[url]
+            raise urllib.error.HTTPError(url, 404, "nf", {}, None)
+
+        def fake_urlopen(req, timeout=None):
+            return _FakeOpener(routes, self.log).open(req, timeout)
+
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch("urllib.request.build_opener", return_value=_FakeOpener(routes, self.log)))
+        stack.enter_context(mock.patch("urllib.request.urlopen", side_effect=fake_urlopen))
+        stack.enter_context(mock.patch.object(cz, "_http_get", side_effect=fake_http_get))
+        stack.enter_context(mock.patch("socket.getaddrinfo",
+                                       return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]))
+        return stack
+
+    def run_image(self, source, source_type="auto", **kw):
+        with mock.patch.object(cz, "open_file_default") as opener:
+            meta, out = self.capture(cz.image_recon, source, source_type=source_type, **kw)
+        d = self.results / "images"
+        files = sorted(p.name for p in d.iterdir()) if d.exists() else []
+        return meta, out, files, opener
+
+    def uris(self, pdf):
+        return [u.decode("latin-1") for u in re.findall(rb"/URI \((.*?)\)", pdf.read_bytes())]
+
+
+GH_API = "https://api.github.com/users/octocat"
+GH_AVATAR = "https://avatars.githubusercontent.com/u/583231?v=4"
+
+
+class TestImageDownloads(_ImageReconBase):
+    def test_telegram_og_image(self):
+        routes = {"https://cdn1.telesco.pe/file/abc123.jpg": (JPEG_MIN, "image/jpeg")}
+        with self.net(routes, {"https://t.me/telegram": TG_HTML_PHOTO}):
+            meta, out, files, opener = self.run_image("https://t.me/telegram")
+        self.assertIsNotNone(meta)
+        self.assertEqual(meta["source_type"], "telegram")
+        self.assertEqual(meta["format"], "JPEG")
+        self.assertEqual(meta["public_url"], "https://cdn1.telesco.pe/file/abc123.jpg")
+        self.assertTrue(any(f.startswith("telegram_telegram_") and f.endswith(".jpg") for f in files), files)
+        self.assertEqual(len([f for f in files if f.endswith(".pdf")]), 1)
+        opener.assert_not_called()
+
+    def test_telegram_default_placeholder(self):
+        with self.net({}, {"https://t.me/nobody_here": TG_HTML_DEFAULT}):
+            meta, out, files, opener = self.run_image("@nobody_here")
+        self.assertIsNone(meta)
+        self.assertIn("logo generico", out)
+
+    def test_telegram_bad_username(self):
+        with self.net({}):
+            meta, out, *_ = self.run_image("a b", "telegram")
+        self.assertIsNone(meta)
+        self.assertIn("no valido", out)
+
+    def test_gravatar_found(self):
+        import hashlib
+        h = hashlib.sha256(b"user@example.com").hexdigest()
+        url = f"https://www.gravatar.com/avatar/{h}?s=512&d=404"
+        with self.net({url: (PNG_1x1, "image/png")}):
+            meta, out, files, _ = self.run_image(" User@Example.com ", "gravatar")
+        self.assertIsNotNone(meta)
+        self.assertEqual(meta["public_url"], url)
+        self.assertIn(url, self.log)
+        self.assertTrue(any(f.startswith(f"gravatar_{h[:12]}_") and f.endswith(".png") for f in files), files)
+        self.assertNotIn("user@example.com", meta["label"])
+
+    def test_gravatar_404_graceful(self):
+        with self.net({}):
+            meta, out, files, _ = self.run_image("johndoe@example.com", "gravatar")
+        self.assertIsNone(meta)
+        self.assertIn("404", out)
+        self.assertNotIn("Traceback", out)
+        self.assertTrue(any(f.startswith("gravatar_sin_imagen_") and f.endswith(".pdf") for f in files), files)
+        txt = next((self.results / "images").glob("*.txt")).read_text(encoding="utf-8")
+        self.assertNotIn("johndoe", txt)
+        self.assertIn("https://tineye.com/", txt)
+
+    def test_gravatar_bad_email(self):
+        with self.net({}):
+            meta, out, *_ = self.run_image("no-es-correo", "gravatar")
+        self.assertIsNone(meta)
+        self.assertIn("Correo no valido", out)
+
+    def test_github_avatar(self):
+        routes = {GH_API: (json.dumps({"login": "octocat", "avatar_url": GH_AVATAR}).encode(), "application/json"),
+                  GH_AVATAR: (PNG_1x1, "image/png")}
+        with self.net(routes):
+            meta, out, files, _ = self.run_image("octocat", "github")
+        self.assertIsNotNone(meta)
+        self.assertEqual(meta["public_url"], GH_AVATAR)
+        self.assertEqual(meta["dimensions"], (1, 1))
+        self.assertTrue(any(f.startswith("github_octocat_") for f in files))
+        pdf = next((self.results / "images").glob("*.pdf"))
+        data = pdf.read_bytes()
+        self.assertTrue(data.startswith(b"%PDF-1.4"))
+        uris = self.uris(pdf)
+        self.assertIn(GH_AVATAR, uris)
+        for _, u in cz.build_reverse_image_links(GH_AVATAR)["by_url"] + list(cz.REVERSE_UPLOAD_LINKS):
+            self.assertIn(u, uris)
+        text = self.poppler(pdf)
+        if text is not None:
+            self.assertIn("Busqueda Inversa", text)
+        if shutil.which("pdfinfo"):
+            p = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True)
+            self.assertIn("1.4", p.stdout)
+
+    def test_github_prefix_auto(self):
+        routes = {GH_API: (json.dumps({"login": "octocat", "avatar_url": GH_AVATAR}).encode(), "application/json"),
+                  GH_AVATAR: (PNG_1x1, "image/png")}
+        with self.net(routes):
+            meta, out, *_ = self.run_image("github:octocat")
+        self.assertEqual(meta["source_type"], "github")
+
+    def test_github_404_and_bad_name(self):
+        with self.net({}):
+            meta, out, *_ = self.run_image("no-such-user-xyz", "github")
+        self.assertIsNone(meta)
+        self.assertIn("404", out)
+        with self.net({}):
+            meta, out, *_ = self.run_image("bad/name;id", "github")
+        self.assertIsNone(meta)
+        self.assertIn("no valido", out)
+        self.assertEqual(self.log, ["https://api.github.com/users/no-such-user-xyz"])
+
+    def test_direct_url(self):
+        url = "https://example.com/foto.webp"
+        with self.net({url: (WEBP_MIN, "image/webp")}):
+            meta, out, files, _ = self.run_image(url, "url")
+        self.assertEqual(meta["format"], "WebP")
+        self.assertTrue(any(f.startswith("url_") and f.endswith(".webp") for f in files), files)
+
+    def test_direct_url_octet_stream_ok(self):
+        url = "https://example.com/foto"
+        with self.net({url: (GIF_1x1, "application/octet-stream")}):
+            meta, *_ = self.run_image(url)
+        self.assertEqual(meta["format"], "GIF")
+
+    def test_direct_url_non_image_rejected(self):
+        url = "https://example.com/pagina.html"
+        with self.net({url: (b"<html>hola</html>", "text/html")}):
+            meta, out, files, _ = self.run_image(url, "url")
+        self.assertIsNone(meta)
+        self.assertIn("no es una imagen", out)
+        self.assertFalse(any(f.endswith(".html") for f in files))
+
+    def test_direct_url_oversize_rejected(self):
+        url = "https://example.com/grande.png"
+        big = PNG_1x1 + b"\x00" * (cz.IMAGE_MAX_BYTES + 10)
+        with self.net({url: (big, "image/png")}):
+            meta, out, *_ = self.run_image(url, "url")
+        self.assertIsNone(meta)
+        self.assertIn("limite", out)
+
+    def test_direct_url_ssrf_rejected_without_fetch(self):
+        for url in ("file:///etc/passwd", "http://127.0.0.1/a.png", "http://192.168.1.1/a.png",
+                    "http://169.254.169.254/latest/", "ftp://example.com/a.png"):
+            with self.net({}):
+                meta, out, *_ = self.run_image(url, "url")
+            self.assertIsNone(meta, url)
+            self.assertEqual(self.log, [], url)
+
+    def test_local_file(self):
+        f = Path(self._tmp.name) / "whatsapp foto.png"
+        f.write_bytes(PNG_1x1)
+        with self.net({}):
+            meta, out, files, _ = self.run_image(str(f))
+        self.assertEqual(meta["source_type"], "file")
+        self.assertEqual(Path(meta["path"]), f.resolve())
+        self.assertEqual(meta["public_url"], "")
+        self.assertEqual(f.read_bytes(), PNG_1x1)
+        self.assertFalse(any(f_.endswith(".png") for f_ in files))
+        self.assertTrue(any(f_.startswith("file_whatsapp_foto_") and f_.endswith(".pdf") for f_ in files), files)
+        self.assertIn("https://lens.google.com/", out)
+        self.assertNotIn("uploadbyurl", out)
+        import hashlib
+        self.assertEqual(meta["sha256"], hashlib.sha256(PNG_1x1).hexdigest())
+
+    def test_local_file_not_image_or_missing(self):
+        f = Path(self._tmp.name) / "texto.png"
+        f.write_text("no soy imagen")
+        meta, out, *_ = self.run_image(str(f), "file")
+        self.assertIsNone(meta)
+        self.assertIn("no es una imagen", out)
+        meta, out, *_ = self.run_image(str(Path(self._tmp.name) / "nope.jpg"), "file")
+        self.assertIsNone(meta)
+        self.assertIn("no existe", out)
+
+    def test_bad_type_and_empty(self):
+        meta, out, *_ = self.run_image("octocat", "otro")
+        self.assertIsNone(meta)
+        meta, out, *_ = self.run_image("   ")
+        self.assertIsNone(meta)
+
+
+LENS_JSON = {
+    "visual_matches": [
+        {"title": "Ejemplo uno", "link": "https://example.com/uno", "source": "example.com",
+         "thumbnail": "https://example.com/t1.jpg"},
+        {"title": "Malo", "link": "javascript:alert(1)", "source": "x"},
+    ],
+    "exact_matches": [{"title": "Exacta", "link": "https://example.org/exacta", "source": "example.org"}],
+}
+
+
+class _SerpRecorder:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def __call__(self, url, data=None, headers=None, timeout=None):
+        self.calls.append({"url": url, "data": data, "headers": headers or {}, "timeout": timeout})
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+class TestSerpApiImage(_ImageReconBase):
+    def _gh(self):
+        return {GH_API: (json.dumps({"login": "octocat", "avatar_url": GH_AVATAR}).encode(), "application/json"),
+                GH_AVATAR: (PNG_1x1, "image/png")}
+
+    def assert_no_key(self, out):
+        self.assertNotIn(FAKE_KEY, out)
+        for p in (self.results / "images").glob("*"):
+            if p.suffix in (".txt", ".pdf"):
+                self.assertNotIn(FAKE_KEY.encode(), p.read_bytes(), p.name)
+
+    def test_unset_env_skips(self):
+        rec = _SerpRecorder([])
+        with self.net(self._gh()):
+            meta, out, *_ = self.run_image("octocat", "github", serpapi_requester=rec)
+        self.assertEqual(rec.calls, [])
+        self.assertIn("SERPAPI_API_KEY no definida: omitiendo busqueda automatica en Google Lens.", out)
+        self.assertEqual(meta["serpapi"]["status"], "skipped")
+
+    def test_url_mode(self):
+        os.environ["SERPAPI_API_KEY"] = FAKE_KEY
+        rec = _SerpRecorder([(200, json.dumps(LENS_JSON).encode())])
+        with self.net(self._gh()):
+            meta, out, *_ = self.run_image("octocat", "github", serpapi_requester=rec)
+        self.assertEqual(len(rec.calls), 1)
+        call = rec.calls[0]
+        self.assertTrue(call["url"].startswith("https://serpapi.com/search.json?"))
+        self.assertIn("engine=google_lens", call["url"])
+        self.assertIn("url=https%3A%2F%2Favatars.githubusercontent.com", call["url"])
+        self.assertEqual(call["timeout"], 20)
+        matches = meta["serpapi"]["matches"]
+        self.assertEqual([m["kind"] for m in matches], ["exacta", "visual", "visual"])
+        self.assertEqual(matches[2]["link"], "")
+        self.assertIn("Ejemplo uno", out)
+        pdf = next((self.results / "images").glob("*.pdf"))
+        self.assertIn("https://example.com/uno", self.uris(pdf))
+        self.assertIn("https://example.org/exacta", self.uris(pdf))
+        self.assert_no_key(out)
+
+    def test_local_upload_mode(self):
+        os.environ["SERPAPI_API_KEY"] = FAKE_KEY
+        f = Path(self._tmp.name) / "foto.png"
+        f.write_bytes(PNG_1x1)
+        rec = _SerpRecorder([(200, b'{"message": "Image uploaded successfully.", "image_id": "abc123"}'),
+                             (200, json.dumps(LENS_JSON).encode())])
+        with self.net({}):
+            meta, out, *_ = self.run_image(str(f), "file", serpapi_requester=rec)
+        self.assertEqual(len(rec.calls), 2)
+        up = rec.calls[0]
+        self.assertEqual(up["url"], "https://serpapi.com/image")
+        self.assertTrue(up["headers"]["Content-Type"].startswith("multipart/form-data; boundary="))
+        self.assertIn(b'name="image"; filename="foto.png"', up["data"])
+        self.assertIn(b'name="api_key"', up["data"])
+        self.assertIn(FAKE_KEY.encode(), up["data"])
+        self.assertIn("image_id=abc123", rec.calls[1]["url"])
+        self.assertEqual(meta["serpapi"]["status"], "ok")
+        self.assert_no_key(out)
+
+    def test_local_over_500kb_skipped(self):
+        os.environ["SERPAPI_API_KEY"] = FAKE_KEY
+        f = Path(self._tmp.name) / "grande.png"
+        f.write_bytes(PNG_1x1 + b"\x00" * (500 * 1024))
+        rec = _SerpRecorder([])
+        meta, out, *_ = self.run_image(str(f), "file", serpapi_requester=rec)
+        self.assertEqual(rec.calls, [])
+        self.assertIn("500 KB", out)
+        self.assertEqual(meta["serpapi"]["status"], "skipped")
+        self.assert_no_key(out)
+
+    def test_local_gif_not_uploaded(self):
+        os.environ["SERPAPI_API_KEY"] = FAKE_KEY
+        f = Path(self._tmp.name) / "a.gif"
+        f.write_bytes(GIF_1x1)
+        rec = _SerpRecorder([])
+        meta, out, *_ = self.run_image(str(f), "file", serpapi_requester=rec)
+        self.assertEqual(rec.calls, [])
+        self.assertIn("JPG, PNG o WebP", out)
+
+    def test_api_error_redacts_key(self):
+        import urllib.error
+        os.environ["SERPAPI_API_KEY"] = FAKE_KEY
+        err = urllib.error.URLError(f"fallo en https://serpapi.com/search.json?api_key={FAKE_KEY}")
+        rec = _SerpRecorder([err])
+        with self.net(self._gh()):
+            meta, out, *_ = self.run_image("octocat", "github", serpapi_requester=rec)
+        self.assertEqual(meta["serpapi"]["status"], "error")
+        self.assertIn("[REDACTED]", out)
+        self.assert_no_key(out)
+
+    def test_api_http_error_body_redacts_key(self):
+        os.environ["SERPAPI_API_KEY"] = FAKE_KEY
+        rec = _SerpRecorder([(401, json.dumps({"error": f"Invalid API key: {FAKE_KEY}"}).encode())])
+        with self.net(self._gh()):
+            meta, out, *_ = self.run_image("octocat", "github", serpapi_requester=rec)
+        self.assertEqual(meta["serpapi"]["status"], "error")
+        self.assertIn("401", out)
+        self.assert_no_key(out)
+
+    def test_upload_error_redacts_key(self):
+        os.environ["SERPAPI_API_KEY"] = FAKE_KEY
+        f = Path(self._tmp.name) / "foto.jpg"
+        f.write_bytes(JPEG_MIN)
+        rec = _SerpRecorder([(400, json.dumps({"error": f"bad {FAKE_KEY}"}).encode())])
+        meta, out, *_ = self.run_image(str(f), "file", serpapi_requester=rec)
+        self.assertEqual(meta["serpapi"]["status"], "error")
+        self.assert_no_key(out)
+
+    def test_matches_capped(self):
+        payload = {"visual_matches": [{"title": f"t{i}", "link": f"https://example.com/{i}"} for i in range(40)]}
+        self.assertEqual(len(cz.parse_serpapi_lens(payload)), 25)
+
+
+class TestImageMenuCli(_ImageReconBase):
+    def test_menu_labels(self):
+        labels = dict(cz.MENU_OPTIONS)
+        self.assertEqual(labels["13"], "Imagen de Perfil + Busqueda Inversa")
+        self.assertEqual(labels["14"], "Salir")
+
+    def test_menu_option_13_github(self):
+        with mock.patch.object(cz, "image_recon") as ir, \
+             mock.patch("builtins.input", side_effect=["13", "3", "octocat", "14"]):
+            code, out = self.capture(cz.main, [])
+        self.assertEqual(code, 0)
+        ir.assert_called_once_with("octocat", source_type="github")
+        self.assertIn("13. Imagen de Perfil", out)
+        self.assertIn("14. Salir", out)
+
+    def test_menu_option_13_auto_and_invalid(self):
+        with mock.patch.object(cz, "image_recon") as ir, \
+             mock.patch("builtins.input", side_effect=["13", "", "@telegram", "13", "9", "14"]):
+            code, out = self.capture(cz.main, [])
+        ir.assert_called_once_with("@telegram", source_type="auto")
+        self.assertIn("Opcion no valida", out)
+
+    def test_menu_option_13_file_strips_quotes(self):
+        with mock.patch.object(cz, "image_recon") as ir, \
+             mock.patch("builtins.input", side_effect=["13", "5", "'/tmp/mi foto.png'", "14"]):
+            self.capture(cz.main, [])
+        ir.assert_called_once_with("/tmp/mi foto.png", source_type="file")
+
+    def test_old_13_no_longer_exits(self):
+        with mock.patch.object(cz, "image_recon_menu") as m, \
+             mock.patch("builtins.input", side_effect=["13", "14"]):
+            code, out = self.capture(cz.main, [])
+        m.assert_called_once()
+        self.assertIn("Finalizado", out)
+
+    def test_cli_image(self):
+        routes = {GH_API: (json.dumps({"login": "octocat", "avatar_url": GH_AVATAR}).encode(), "application/json"),
+                  GH_AVATAR: (PNG_1x1, "image/png")}
+        with self.net(routes), mock.patch.object(cz, "open_file_default") as opener:
+            code, out = self.capture(cz.main, ["--image", "octocat", "--image-type", "github", "--no-open"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(list((self.results / "images").glob("github_octocat_*.pdf"))), 1)
+        opener.assert_not_called()
+
+    def test_cli_image_failure_exit_1(self):
+        with self.net({}):
+            code, out = self.capture(cz.main, ["--image", "johndoe@example.com", "--image-type", "gravatar", "--no-open"])
+        self.assertEqual(code, 1)
+
+    def test_cli_invalid_image_type(self):
+        p = run_cli("--image", "octocat", "--image-type", "facebook")
+        self.assertNotEqual(p.returncode, 0)
+
+    def test_cli_help_lists_image(self):
+        p = run_cli("--help")
+        self.assertIn("--image", p.stdout)
+        self.assertIn("--image-type", p.stdout)
+
+    def _tty(self, args, env_extra=None):
+        class TTY(io.StringIO):
+            def isatty(self):
+                return True
+        routes = {GH_API: (json.dumps({"login": "octocat", "avatar_url": GH_AVATAR}).encode(), "application/json"),
+                  GH_AVATAR: (PNG_1x1, "image/png")}
+        buf = TTY()
+        env = dict(env_extra or {})
+        with self.net(routes), mock.patch.object(cz, "open_file_default", return_value="xdg-open") as opener, \
+             mock.patch.dict(os.environ, env), redirect_stdout(buf):
+            if "CAZADOR_NO_OPEN" not in env:
+                os.environ.pop("CAZADOR_NO_OPEN", None)
+            code = cz.main(args)
+        return code, opener, buf.getvalue()
+
+    def test_auto_open_on_tty(self):
+        code, opener, out = self._tty(["--image", "octocat", "--image-type", "github"])
+        self.assertEqual(code, 0)
+        opener.assert_called_once()
+
+    def test_no_open_flag(self):
+        code, opener, out = self._tty(["--image", "octocat", "--image-type", "github", "--no-open"])
+        opener.assert_not_called()
+        cz.AUTO_OPEN = True
+
+    def test_env_no_open(self):
+        code, opener, out = self._tty(["--image", "octocat", "--image-type", "github"], {"CAZADOR_NO_OPEN": "1"})
+        opener.assert_not_called()

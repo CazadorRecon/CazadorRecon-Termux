@@ -90,6 +90,8 @@ python cazadorrecon.py --user-scanner-email user@example.com --no-open   # User 
 python cazadorrecon.py --user-scanner-user octocat --no-open            # User Scanner por usuario (PDF)
 python cazadorrecon.py --ignorant 12025550123 --no-open                # Ignorant: telefono en Amazon/Instagram/Snapchat (PDF)
 python cazadorrecon.py --pivot user@example.com --no-open              # Pivote correo -> usuario + Gravatar (PDF)
+python cazadorrecon.py --image octocat --image-type github --no-open    # Imagen de perfil + busqueda inversa (PDF)
+python cazadorrecon.py --image ./foto_whatsapp.jpg --no-open            # Busqueda inversa de una foto local
 python cazadorrecon.py --anim                       # muestra la animacion de inicio una vez y sale
 python cazadorrecon.py --no-anim                    # abre el menu sin la animacion de inicio
 python cazadorrecon.py --version
@@ -116,9 +118,10 @@ En el menu interactivo, `Ctrl+C` o el fin de la entrada (EOF) cierran el program
 | 10 | User Scanner (Email / Usuario) | Se instala solo si falta (`user-scanner`) | `results/user_scanner/<objetivo>_<email\|username>_<fecha>.txt`, `.json` y reporte `.pdf` |
 | 11 | Ignorant (Telefono en IG/Snap/Amazon) | Se instala solo si falta (`ignorant`, `phonenumbers`) | `results/ignorant/<digitos>_<fecha>.txt` y reporte `.pdf` |
 | 12 | Pivote Correo -> Usuario (+ Gravatar) | Integrado (solo biblioteca estandar) | `results/pivot/<email>_<fecha>.txt` y reporte `.pdf` |
-| 13 | Salir | - | - |
+| 13 | Imagen de Perfil + Busqueda Inversa | Integrado (solo biblioteca estandar; SerpApi opcional con `SERPAPI_API_KEY`) | `results/images/<fuente>_<fecha>.<ext>`, `.txt` y reporte `.pdf` |
+| 14 | Salir | - | - |
 
-> Nota: en v21.0 se agrego Holehe como opcion 3, por lo que las opciones 3-8 anteriores se desplazaron un lugar. Despues se agrego PhoneInfoga como opcion 9 y Salir paso a 10. Luego se agregaron User Scanner (10), Ignorant (11) y Pivote Correo -> Usuario (12), y Salir paso a 13; las opciones 1-9 no cambiaron.
+> Nota: en v21.0 se agrego Holehe como opcion 3, por lo que las opciones 3-8 anteriores se desplazaron un lugar. Despues se agrego PhoneInfoga como opcion 9 y Salir paso a 10. Luego se agregaron User Scanner (10), Ignorant (11) y Pivote Correo -> Usuario (12), y Salir paso a 13. Despues se agrego Imagen de Perfil + Busqueda Inversa (13) y Salir paso a 14; las opciones 1-12 no cambiaron.
 
 ## Pruebas
 
@@ -212,6 +215,24 @@ No necesita instalar nada (solo biblioteca estandar).
 - Genera enlaces directos a Instagram, Facebook, TikTok, X, GitHub y Telegram para cada candidato y guarda `results/pivot/<email>_<fecha>.txt` y `.pdf` (enlaces clicables, apertura automatica con las mismas reglas).
 - En el menu, al terminar ofrece buscar un candidato con Sherlock, Maigret o User Scanner (usuario); Enter omite. Con `--pivot` no pregunta.
 - Los candidatos son hipotesis: verifica cada perfil antes de atribuirlo a una persona.
+
+## Imagen de Perfil + Busqueda Inversa (opcion 13, `--image`)
+
+No necesita instalar nada (solo biblioteca estandar: `urllib`, `hashlib`, `json`, `ipaddress`, `socket`).
+
+- **Fuentes:** foto publica de Telegram (`og:image` de `t.me/<usuario>`; si solo hay el logo generico se informa), avatar de Gravatar (`https://www.gravatar.com/avatar/<sha256>?s=512&d=404`; un 404 se informa sin fallar), avatar de GitHub (`https://api.github.com/users/<usuario>` -> `avatar_url`), una URL directa de imagen `http(s)` o un **archivo local** (por ejemplo una foto guardada a mano desde WhatsApp; el original no se modifica).
+- **Deteccion automatica (`--image-type auto`):** archivo existente -> `file`; URL `t.me` -> `telegram`; URL de perfil `github.com/<usuario>` -> `github`; otra URL -> `url`; correo -> `gravatar`; `@usuario` -> `telegram`; un usuario sin prefijo se toma como Telegram (usa `--image-type github` o el prefijo `github:` / `tg:`). Prefijos aceptados: `github:`, `gh:`, `tg:`, `telegram:`, `gravatar:`, `file:`, `url:`. En el menu se elige el tipo: 1 Telegram, 2 Gravatar (email), 3 GitHub, 4 URL directa, 5 Archivo local (Enter = automatico).
+- **Seguridad:** solo `http`/`https` (se rechaza `file://` y otros esquemas), se bloquean `localhost`, IPs loopback, privadas, link-local y reservadas, tambien tras resolver el DNS y en cada redireccion; limite de 10 MB; se comprueba que el contenido sea JPEG, PNG, GIF o WebP por sus bytes magicos; nombres de archivo saneados.
+- **Guardado:** `results/images/telegram_<usuario>_<fecha>.<ext>`, `gravatar_<hash12>_<fecha>.<ext>`, `github_<usuario>_<fecha>.<ext>`, `url_<hash12>_<fecha>.<ext>`, junto con el reporte `<nombre>_<fecha>.txt` y `.pdf`. Se registran tipo y etiqueta de fuente, URL publica, ruta, tamano, formato, dimensiones y SHA-256.
+- **Busqueda inversa:** si hay URL publica se generan enlaces por URL para Google Lens, Yandex Images, Bing Visual Search y TinEye; siempre se incluyen los enlaces de subida manual (utiles para archivos locales). El PDF tiene todos los enlaces clicables y se abre solo con las mismas reglas que Sherlock (`--no-open`, `CAZADOR_NO_OPEN`, solo si la salida es terminal).
+- **SerpApi (opcional):** si defines `SERPAPI_API_KEY`, se consulta Google Lens via SerpApi: con URL publica `GET https://serpapi.com/search.json?engine=google_lens&url=...`; con archivo local se sube primero con `POST https://serpapi.com/image` (multipart, campo `image` y `api_key` como campo del formulario; maximo 500 KB; JPG, PNG o WebP) y luego se busca con `image_id`. Se muestran hasta 25 coincidencias exactas y visuales. Sin clave se omite con un aviso. La clave nunca se imprime ni se guarda en los reportes (se redacta de cualquier error).
+- **Limites:** ningun buscador gratuito garantiza un porcentaje fijo de acierto. Google Lens evita identificar por rostro a personas particulares; Yandex suele ser el mas fuerte para rostros y escenas; TinEye encuentra copias exactas y la aparicion mas antigua. PimEyes y FaceCheck.ID son servicios de pago solo web. WhatsApp no expone fotos de perfil publicamente sin sesion.
+
+```bash
+export SERPAPI_API_KEY=tu_clave   # opcional
+python cazadorrecon.py --image @telegram --no-open
+python cazadorrecon.py --image user@example.com --image-type gravatar --no-open
+```
 
 ## Otras herramientas recomendadas
 

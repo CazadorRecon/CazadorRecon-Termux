@@ -2,7 +2,8 @@
 """
 CazadorRecon v21.0 - Kit OSINT para Termux y Linux
 Sherlock, Maigret, Holehe, WhatsApp, Telegram, TikTok, HTTrack, Info de Telefono, PhoneInfoga,
-User Scanner, Ignorant, Pivote Correo -> Usuario
+User Scanner, Ignorant, Pivote Correo -> Usuario,
+Imagen de Perfil + Busqueda Inversa
 """
 
 import argparse
@@ -23,7 +24,7 @@ RESULT_DIR = Path(os.environ.get("CAZADOR_RESULTS_DIR") or (SCRIPT_DIR / "result
 RESULT_FOLDERS = [
     "sherlock", "maigret", "holehe", "whatsapp", "telegram",
     "tiktok", "websites", "phone", "phoneinfoga",
-    "user_scanner", "ignorant", "pivot",
+    "user_scanner", "ignorant", "pivot", "images",
 ]
 
 # Binarios descargados por CazadorRecon (p. ej. PhoneInfoga).
@@ -1500,7 +1501,8 @@ MENU_OPTIONS = [
     ("10", "User Scanner (Email / Usuario)"),
     ("11", "Ignorant (Telefono en IG/Snap/Amazon)"),
     ("12", "Pivote Correo -> Usuario (+ Gravatar)"),
-    ("13", "Salir"),
+    ("13", "Imagen de Perfil + Busqueda Inversa"),
+    ("14", "Salir"),
 ]
 
 
@@ -1515,7 +1517,7 @@ def text_menu():
     print(f"\nCazadorRecon v{VERSION} | Kit OSINT\n")
     while True:
         print_menu()
-        choice = input("\nOpcion (1-13): ").strip()
+        choice = input("\nOpcion (1-14): ").strip()
 
         if choice == "1":
             username_search("sherlock", input("Username: "))
@@ -1542,10 +1544,12 @@ def text_menu():
         elif choice == "12":
             email_pivot(input("Email: "), interactive=True)
         elif choice == "13":
+            image_recon_menu()
+        elif choice == "14":
             print("Finalizado.")
             return 0
         else:
-            print("[!] Opcion no valida. Elige un numero del 1 al 13.")
+            print("[!] Opcion no valida. Elige un numero del 1 al 14.")
         print()
 
 
@@ -3308,6 +3312,903 @@ def email_pivot(email, open_pdf=True, interactive=False, gravatar_fetcher=None):
     return True
 
 # ---------------------------------------------------------------------------
+# Imagen de perfil + busqueda inversa (opcion 13)
+# Solo biblioteca estandar: urllib, hashlib, json, ipaddress, socket, struct.
+# ---------------------------------------------------------------------------
+
+IMAGE_MAX_BYTES = 10 * 1024 * 1024          # limite de descarga / archivo local (10 MB)
+SERPAPI_UPLOAD_MAX_BYTES = 500 * 1024        # limite de la Image API de SerpApi (500 KB)
+SERPAPI_TIMEOUT = 20
+SERPAPI_MAX_MATCHES = 25
+IMAGE_SOURCE_TYPES = ("auto", "telegram", "gravatar", "github", "url", "file")
+IMAGE_FORMAT_EXT = {"JPEG": "jpg", "PNG": "png", "GIF": "gif", "WebP": "webp"}
+IMAGE_FORMAT_MIME = {"JPEG": "image/jpeg", "PNG": "image/png", "GIF": "image/gif", "WebP": "image/webp"}
+# SerpApi Image API acepta JPG/JPEG, PNG y WebP (no GIF), segun https://serpapi.com/image-api
+SERPAPI_UPLOAD_FORMATS = {"JPEG", "PNG", "WebP"}
+
+GITHUB_USERNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
+
+REVERSE_UPLOAD_LINKS = (
+    ("Google Lens", "https://lens.google.com/"),
+    ("Yandex Images", "https://yandex.com/images/"),
+    ("Bing Visual Search", "https://www.bing.com/visualsearch"),
+    ("TinEye", "https://tineye.com/"),
+)
+
+REVERSE_IMAGE_NOTES = (
+    "Ninguna herramienta gratuita garantiza un porcentaje fijo de acierto: depende de la calidad de la "
+    "foto y de si esta indexada publicamente.",
+    "Google Lens evita identificar por rostro a personas particulares; Yandex suele ser el mas fuerte "
+    "para rostros y escenas; TinEye encuentra copias exactas y la aparicion mas antigua.",
+    "PimEyes y FaceCheck.ID son buscadores de rostros de pago y solo web.",
+    "WhatsApp, Instagram, Facebook y TikTok no exponen fotos de perfil sin sesion en muchos casos: "
+    "guarda la foto manualmente y usa la opcion de archivo local.",
+)
+
+_IMAGE_PREFIXES = {
+    "github": "github", "gh": "github",
+    "tg": "telegram", "telegram": "telegram",
+    "gravatar": "gravatar", "email": "gravatar", "correo": "gravatar",
+    "file": "file", "archivo": "file",
+    "url": "url",
+}
+
+
+class ImageReconError(Exception):
+    """Error controlado del modulo de imagenes (mensaje apto para mostrar)."""
+
+
+def sniff_image_format(data):
+    """Devuelve 'JPEG', 'PNG', 'GIF', 'WebP' segun los bytes magicos, o None."""
+    data = bytes(data or b"")
+    if data.startswith(b"\xff\xd8\xff"):
+        return "JPEG"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "PNG"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "GIF"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "WebP"
+    return None
+
+
+def image_dimensions(data, fmt=None):
+    """Dimensiones (ancho, alto) leidas de la cabecera, o None si no se pueden leer."""
+    import struct
+
+    data = bytes(data or b"")
+    fmt = fmt or sniff_image_format(data)
+    try:
+        if fmt == "PNG" and len(data) >= 24:
+            return struct.unpack(">II", data[16:24])
+        if fmt == "GIF" and len(data) >= 10:
+            return struct.unpack("<HH", data[6:10])
+        if fmt == "WebP" and len(data) >= 30:
+            chunk = data[12:16]
+            if chunk == b"VP8X":
+                w = int.from_bytes(data[24:27], "little") + 1
+                h = int.from_bytes(data[27:30], "little") + 1
+                return (w, h)
+            if chunk == b"VP8L" and data[20] == 0x2F:
+                bits = int.from_bytes(data[21:25], "little")
+                return ((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
+            if chunk == b"VP8 " and data[23:26] == b"\x9d\x01\x2a":
+                w, h = struct.unpack("<HH", data[26:30])
+                return (w & 0x3FFF, h & 0x3FFF)
+            return None
+        if fmt == "JPEG":
+            i = 2
+            n = len(data)
+            while i + 9 < n:
+                if data[i] != 0xFF:
+                    i += 1
+                    continue
+                marker = data[i + 1]
+                if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7 or marker == 0xFF:
+                    i += 2 if marker != 0xFF else 1
+                    continue
+                seg_len = struct.unpack(">H", data[i + 2:i + 4])[0]
+                if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                    h, w = struct.unpack(">HH", data[i + 5:i + 9])
+                    return (w, h)
+                if marker == 0xDA:
+                    return None
+                i += 2 + seg_len
+    except (struct.error, IndexError, ValueError):
+        return None
+    return None
+
+
+def _ip_is_public(ip_text):
+    import ipaddress
+
+    try:
+        ip = ipaddress.ip_address(str(ip_text).split("%", 1)[0])
+    except ValueError:
+        return False
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    if getattr(ip, "sixtofour", None):
+        ip = ip.sixtofour
+    # 198.18.0.0/15 (RFC 2544, pruebas de red) lo usan proxies/DNS "fake-ip" de salida
+    # para representar hosts publicos; no es una red local, asi que no se bloquea.
+    if ip.version == 4 and ip in ipaddress.ip_network("198.18.0.0/15"):
+        return True
+    return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast
+                or ip.is_reserved or ip.is_unspecified
+                or (ip.version == 6 and ip.is_site_local))
+
+
+def validate_public_image_url(url, resolve=True):
+    """
+    Valida una URL remota http(s) y aplica proteccion SSRF basica: rechaza file:// y otros
+    esquemas, credenciales en la URL, 'localhost', IPs literales no publicas y (si resolve)
+    nombres que resuelven a direcciones loopback/privadas/link-local/reservadas.
+    Devuelve (url_limpia, None) o (None, motivo).
+    """
+    import ipaddress
+    import socket
+    import urllib.parse
+
+    raw = str(url or "").strip()
+    if not raw:
+        return None, "URL vacia."
+    if any(ord(c) < 32 or ord(c) == 127 for c in raw) or any(c.isspace() for c in raw):
+        return None, "La URL contiene espacios o caracteres de control."
+    try:
+        parts = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return None, "URL no valida."
+    scheme = (parts.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return None, f"Esquema no permitido ('{scheme or 'ninguno'}'): solo http:// o https://."
+    if parts.username is not None or parts.password is not None:
+        return None, "No se aceptan credenciales (usuario:clave@) en la URL."
+    try:
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return None, "Puerto no valido en la URL."
+    if not host:
+        return None, "La URL no tiene host."
+    host = host.rstrip(".").lower()
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
+        return None, "Host local no permitido."
+    literal = None
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        if not _ip_is_public(str(literal)):
+            return None, "Direccion IP local, privada o reservada no permitida."
+    elif resolve:
+        try:
+            infos = socket.getaddrinfo(host, port or (443 if scheme == "https" else 80),
+                                       proto=socket.IPPROTO_TCP)
+        except (socket.gaierror, OSError, UnicodeError):
+            return None, f"No se pudo resolver el host '{host}'."
+        addrs = {info[4][0] for info in infos}
+        if not addrs:
+            return None, f"No se pudo resolver el host '{host}'."
+        for addr in addrs:
+            if not _ip_is_public(addr):
+                return None, "El host resuelve a una direccion local, privada o reservada; no permitido."
+    return raw, None
+
+
+def _image_redirect_handler():
+    import urllib.request
+
+    class _ValidatingRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            clean, reason = validate_public_image_url(newurl, resolve=True)
+            if clean is None:
+                raise ImageReconError(f"Redireccion bloqueada: {reason}")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    return _ValidatingRedirect()
+
+
+def fetch_image_bytes(url, timeout=20, max_bytes=IMAGE_MAX_BYTES, accept="image/*,*/*;q=0.5"):
+    """
+    Descarga una imagen remota con urllib (sin dependencias), validando URL, redirecciones,
+    tamano y contenido. Devuelve (datos, formato, url_final). Lanza ImageReconError.
+    """
+    import urllib.error
+    import urllib.request
+
+    clean, reason = validate_public_image_url(url, resolve=True)
+    if clean is None:
+        raise ImageReconError(reason)
+    req = urllib.request.Request(clean, headers={"User-Agent": HTTP_USER_AGENT, "Accept": accept})
+    opener = urllib.request.build_opener(_image_redirect_handler())
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", None) or resp.getcode()
+            ctype = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            clen = resp.headers.get("Content-Length")
+            final_url = resp.geturl() or clean
+            if clen and clen.isdigit() and int(clen) > max_bytes:
+                raise ImageReconError(f"La imagen supera el limite de {max_bytes // (1024 * 1024)} MB.")
+            data = resp.read(max_bytes + 1)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise ImageReconError("No encontrada (HTTP 404).")
+        raise ImageReconError(f"El servidor respondio HTTP {e.code}.")
+    except urllib.error.URLError as e:
+        reason_txt = getattr(e, "reason", e)
+        raise ImageReconError(f"No se pudo descargar: {_clean_text(str(reason_txt), 120)}")
+    except (OSError, ValueError) as e:
+        raise ImageReconError(f"No se pudo descargar: {_clean_text(str(e) or e.__class__.__name__, 120)}")
+    if status and int(status) >= 400:
+        raise ImageReconError(f"El servidor respondio HTTP {status}.")
+    if len(data) > max_bytes:
+        raise ImageReconError(f"La imagen supera el limite de {max_bytes // (1024 * 1024)} MB.")
+    fmt = sniff_image_format(data)
+    if fmt is None:
+        detail = f" (Content-Type: {ctype})" if ctype else ""
+        raise ImageReconError(f"El contenido descargado no es una imagen JPEG, PNG, GIF o WebP{detail}.")
+    if ctype and not ctype.startswith("image/") and ctype not in ("application/octet-stream", "binary/octet-stream"):
+        raise ImageReconError(f"El servidor no devolvio una imagen (Content-Type: {ctype}).")
+    return data, fmt, final_url
+
+
+def display_url_without_query(url):
+    """URL sin query ni fragmento (evita mostrar posibles tokens en etiquetas)."""
+    import urllib.parse
+
+    try:
+        p = urllib.parse.urlsplit(str(url or ""))
+    except ValueError:
+        return ""
+    return urllib.parse.urlunsplit((p.scheme, p.netloc.split("@")[-1], p.path, "", ""))
+
+
+def normalize_github_username(value):
+    raw = (value or "").strip()
+    m = re.fullmatch(r"(?:https?://)?(?:www\.)?github\.com/([^/?#\s]+)/?(?:[?#]\S*)?", raw, re.IGNORECASE)
+    if m:
+        raw = m.group(1)
+    if raw.startswith("@"):
+        raw = raw[1:]
+    if not GITHUB_USERNAME_RE.match(raw):
+        return None
+    return raw
+
+
+def detect_image_source(source):
+    """
+    Deteccion automatica del tipo de fuente. Devuelve (tipo, valor, nota).
+    tipo es uno de telegram/gravatar/github/url/file, o None si esta vacio.
+    """
+    raw = (source or "").strip()
+    if not raw:
+        return None, raw, ""
+    try:
+        if Path(raw).expanduser().is_file():
+            return "file", raw, ""
+    except (OSError, ValueError, RuntimeError):
+        pass
+    m = re.match(r"^([A-Za-z]+):(.+)$", raw)
+    if m and m.group(1).lower() in _IMAGE_PREFIXES and not raw.lower().startswith(("http://", "https://")):
+        kind = _IMAGE_PREFIXES[m.group(1).lower()]
+        return kind, m.group(2).strip(), ""
+    low = raw.lower()
+    if "://" in low or low.startswith(("http:", "https:", "file:", "ftp:", "data:")):
+        if re.match(r"^https?://(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/", low):
+            return "telegram", raw, ""
+        m_gh = re.match(r"^https?://(?:www\.)?github\.com/([^/?#\s]+)/?(?:[?#].*)?$", low)
+        if m_gh and normalize_github_username(m_gh.group(1)):
+            return "github", raw, ""
+        return "url", raw, ""
+    if _TELEGRAM_URL_RE.fullmatch(raw) and low.startswith(("t.me", "telegram.me", "www.t.me")):
+        return "telegram", raw, ""
+    if "@" in raw[1:] or ("@" in raw and not raw.startswith("@")):
+        return "gravatar", raw, ""
+    if raw.startswith("@"):
+        return "telegram", raw, ""
+    if raw.startswith(("~", "/", "./", "../")) or re.match(r"^[A-Za-z]:[\\/]", raw):
+        return "file", raw, ""
+    return "telegram", raw, ("[i] Usuario sin prefijo: se asume Telegram. Usa --image-type github para GitHub, "
+                             "o los prefijos github: / tg:.")
+
+
+def _telegram_avatar(value):
+    import urllib.error
+
+    name = normalize_telegram_username(value)
+    if name is None:
+        raise ImageReconError(f"Usuario de Telegram no valido: '{_clean_text(value, 60)}' (4-32 letras, numeros o _).")
+    page = f"https://t.me/{name}"
+    try:
+        status, body = _http_get(page)
+    except urllib.error.HTTPError as e:
+        raise ImageReconError(f"Telegram respondio HTTP {e.code} para @{name}.")
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise ImageReconError(f"No se pudo conectar con t.me: {_clean_text(str(getattr(e, 'reason', e)), 120)}")
+    info = parse_telegram_page(body, name)
+    notes = []
+    if not info.get("existe"):
+        notes.append(f"Telegram no muestra un perfil publico claro para @{name}.")
+    image = (info.get("og_image") or "").strip()
+    if image.startswith("//"):
+        image = "https:" + image
+    if not image or info.get("imagen_generica"):
+        raise ImageReconError(f"@{name} no tiene foto de perfil publica en t.me (solo el logo generico de Telegram).")
+    if not safe_http_url(image):
+        raise ImageReconError("La imagen og:image de Telegram no es una URL http(s) valida.")
+    if not info.get("tiene_foto"):
+        notes.append("La pagina no muestra la foto en el bloque principal; se usa og:image.")
+    data, fmt, final = fetch_image_bytes(image)
+    return {
+        "label": f"Telegram @{name}", "name": f"telegram_{name}", "public_url": image,
+        "data": data, "fmt": fmt, "notes": notes, "page": page,
+    }
+
+
+def _gravatar_avatar(value):
+    import urllib.parse
+
+    email = normalize_email_arg(value)
+    if email is None:
+        raise ImageReconError(f"Correo no valido: '{_clean_text(value, 60)}'. Ejemplo: user@example.com")
+    digest = gravatar_hash(email)
+    url = f"https://www.gravatar.com/avatar/{digest}?s=512&d=404"
+    try:
+        data, fmt, final = fetch_image_bytes(url)
+    except ImageReconError as e:
+        if "404" in str(e):
+            raise ImageReconError("Sin avatar publico en Gravatar para ese correo (HTTP 404).")
+        raise
+    domain = email.split("@", 1)[1]
+    return {
+        "label": f"Gravatar ({digest[:12]}..., dominio {domain})", "name": f"gravatar_{digest[:12]}",
+        "public_url": url, "data": data, "fmt": fmt, "notes": [],
+    }
+
+
+def _github_avatar(value):
+    import json
+    import urllib.error
+    import urllib.request
+
+    name = normalize_github_username(value)
+    if name is None:
+        raise ImageReconError(f"Usuario de GitHub no valido: '{_clean_text(value, 60)}'.")
+    api = f"https://api.github.com/users/{name}"
+    req = urllib.request.Request(api, headers={
+        "User-Agent": HTTP_USER_AGENT, "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            payload = json.loads(resp.read(1024 * 1024).decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise ImageReconError(f"El usuario de GitHub '{name}' no existe (HTTP 404).")
+        if e.code in (403, 429):
+            raise ImageReconError(f"GitHub limito las consultas (HTTP {e.code}); intentalo mas tarde.")
+        raise ImageReconError(f"GitHub respondio HTTP {e.code}.")
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise ImageReconError(f"No se pudo consultar GitHub: {_clean_text(str(getattr(e, 'reason', e)), 120)}")
+    avatar = payload.get("avatar_url") if isinstance(payload, dict) else None
+    if not avatar or not safe_http_url(avatar):
+        raise ImageReconError("GitHub no devolvio avatar_url.")
+    login = payload.get("login") or name
+    data, fmt, final = fetch_image_bytes(avatar)
+    return {
+        "label": f"GitHub @{login}", "name": f"github_{login}", "public_url": avatar,
+        "data": data, "fmt": fmt, "notes": [], "page": f"https://github.com/{login}",
+    }
+
+
+def _direct_url_image(value):
+    import hashlib
+
+    raw = (value or "").strip()
+    clean, reason = validate_public_image_url(raw, resolve=False)
+    if clean is None:
+        raise ImageReconError(reason)
+    data, fmt, final = fetch_image_bytes(clean)
+    digest = hashlib.sha256(clean.encode("utf-8")).hexdigest()
+    notes = []
+    public = clean
+    if "gravatar.com/avatar/" not in clean and urllib_query(clean):
+        notes.append("La URL tiene parametros (query); se conserva completa porque puede ser necesaria "
+                     "para descargar la imagen, y se envia a los buscadores inversos.")
+    return {
+        "label": f"URL {display_url_without_query(clean)}", "name": f"url_{digest[:12]}",
+        "public_url": public, "data": data, "fmt": fmt, "notes": notes,
+    }
+
+
+def urllib_query(url):
+    import urllib.parse
+
+    try:
+        return bool(urllib.parse.urlsplit(url).query)
+    except ValueError:
+        return False
+
+
+def _local_file_image(value):
+    raw = (value or "").strip()
+    try:
+        path = Path(raw).expanduser()
+    except (OSError, ValueError, RuntimeError):
+        raise ImageReconError("Ruta de archivo no valida.")
+    if not path.is_file():
+        raise ImageReconError(f"El archivo no existe: '{_clean_text(raw, 120)}'.")
+    size = path.stat().st_size
+    if size > IMAGE_MAX_BYTES:
+        raise ImageReconError(f"El archivo supera el limite de {IMAGE_MAX_BYTES // (1024 * 1024)} MB.")
+    if size == 0:
+        raise ImageReconError("El archivo esta vacio.")
+    data = path.read_bytes()
+    fmt = sniff_image_format(data)
+    if fmt is None:
+        raise ImageReconError("El archivo no es una imagen JPEG, PNG, GIF o WebP.")
+    return {
+        "label": f"Archivo local {path.name}", "name": f"file_{sanitize_filename(path.stem, 'imagen', 40)}",
+        "public_url": "", "data": data, "fmt": fmt, "notes": [], "local_path": path.resolve(),
+    }
+
+
+def build_reverse_image_links(image_url=None):
+    """
+    Enlaces de busqueda inversa. Devuelve {"by_url": [(motor, url)], "upload": [(motor, url)]}.
+    by_url solo se llena si hay una URL publica http(s) de la imagen.
+    """
+    import urllib.parse
+
+    by_url = []
+    public = safe_http_url(image_url) if image_url else None
+    if public:
+        q = urllib.parse.quote(public, safe="")
+        by_url = [
+            ("Google Lens", f"https://lens.google.com/uploadbyurl?url={q}"),
+            ("Yandex Images", f"https://yandex.com/images/search?rpt=imageview&url={q}"),
+            ("Bing Visual Search", f"https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:{q}"),
+            ("TinEye", f"https://tineye.com/search?url={q}"),
+        ]
+    return {"by_url": by_url, "upload": list(REVERSE_UPLOAD_LINKS)}
+
+
+def _redact_secret(text, secret):
+    """Quita un secreto (y sus variantes codificadas) de un texto."""
+    import urllib.parse
+
+    text = str(text)
+    if secret:
+        variants = {secret, urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret)}
+        for v in sorted(variants, key=len, reverse=True):
+            if v:
+                text = text.replace(v, "[REDACTED]")
+    return re.sub(r"(api_key=)[^&\s\"']+", r"\1[REDACTED]", text, flags=re.IGNORECASE)
+
+
+def _serpapi_request(url, data=None, headers=None, timeout=SERPAPI_TIMEOUT):
+    """Peticion a SerpApi. Devuelve (status, bytes). Los errores HTTP devuelven su cuerpo."""
+    import urllib.error
+    import urllib.request
+
+    hdrs = {"User-Agent": HTTP_USER_AGENT, "Accept": "application/json"}
+    hdrs.update(headers or {})
+    req = urllib.request.Request(url, data=data, headers=hdrs, method="POST" if data is not None else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return (getattr(resp, "status", None) or resp.getcode()), resp.read(8 * 1024 * 1024)
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read(1024 * 1024)
+        except Exception:
+            body = b""
+        return e.code, body
+
+
+def build_multipart_image(field, filename, content, content_type, extra_fields=None, boundary=None):
+    """Cuerpo multipart/form-data con un archivo y campos extra. Devuelve (body, content_type_header)."""
+    import secrets
+
+    boundary = boundary or ("----CazadorRecon" + secrets.token_hex(16))
+    parts = []
+    for key, value in (extra_fields or {}).items():
+        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}\r\n".encode("utf-8"))
+    safe_name = sanitize_filename(filename, "image")
+    parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{safe_name}\"\r\n"
+                  f"Content-Type: {content_type}\r\n\r\n").encode("utf-8") + content + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+
+
+def parse_serpapi_lens(payload, limit=SERPAPI_MAX_MATCHES):
+    """Extrae coincidencias exactas y visuales de la respuesta JSON de Google Lens (SerpApi)."""
+    out = []
+    if not isinstance(payload, dict):
+        return out
+    for kind, key in (("exacta", "exact_matches"), ("visual", "visual_matches")):
+        for item in payload.get(key) or []:
+            if not isinstance(item, dict):
+                continue
+            out.append({
+                "kind": kind,
+                "title": _clean_text(str(item.get("title") or ""), 200),
+                "link": safe_http_url(item.get("link")) or "",
+                "source": _clean_text(str(item.get("source") or ""), 80),
+                "thumbnail": safe_http_url(item.get("thumbnail")) or "",
+            })
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def serpapi_lens_search(image_url=None, file_path=None, image_format=None, api_key=None, requester=None):
+    """
+    Busqueda automatica en Google Lens via SerpApi (opcional).
+    Devuelve dict: status "skipped" | "ok" | "error", message, matches.
+    La clave nunca se incluye en mensajes (se redacta).
+    """
+    import json
+    import urllib.parse
+
+    key = (api_key if api_key is not None else os.environ.get("SERPAPI_API_KEY", "")).strip()
+    if not key:
+        return {"status": "skipped", "message": "SERPAPI_API_KEY no definida: omitiendo busqueda automatica en Google Lens.",
+                "matches": []}
+    requester = requester or _serpapi_request
+
+    def fail(msg):
+        return {"status": "error", "message": _redact_secret(msg, key), "matches": []}
+
+    def parse_json(body):
+        try:
+            return json.loads(body.decode("utf-8", errors="replace"))
+        except (ValueError, AttributeError):
+            return None
+
+    def error_text(status, payload):
+        if isinstance(payload, dict) and payload.get("error"):
+            return f"SerpApi respondio HTTP {status}: {_clean_text(str(payload.get('error')), 200)}"
+        return f"SerpApi respondio HTTP {status}."
+
+    try:
+        image_id = None
+        if image_url:
+            params = {"engine": "google_lens", "url": image_url, "api_key": key}
+        else:
+            path = Path(file_path)
+            size = path.stat().st_size
+            if size > SERPAPI_UPLOAD_MAX_BYTES:
+                return {"status": "skipped", "matches": [],
+                        "message": (f"El archivo local pesa {size / 1024:.1f} KB y supera el limite de 500 KB de la "
+                                    "Image API de SerpApi; se omite la subida. Usa una copia mas pequena o sube la "
+                                    "imagen manualmente con los enlaces de subida.")}
+            fmt = image_format or sniff_image_format(path.read_bytes()[:16])
+            if fmt not in SERPAPI_UPLOAD_FORMATS:
+                return {"status": "skipped", "matches": [],
+                        "message": f"SerpApi solo acepta subir JPG, PNG o WebP (formato detectado: {fmt or 'desconocido'})."}
+            body, ctype = build_multipart_image("image", path.name, path.read_bytes(), IMAGE_FORMAT_MIME[fmt],
+                                                extra_fields={"api_key": key})
+            status, resp = requester("https://serpapi.com/image", data=body, headers={"Content-Type": ctype},
+                                     timeout=SERPAPI_TIMEOUT)
+            payload = parse_json(resp)
+            if status != 200 or not isinstance(payload, dict) or payload.get("error") or not payload.get("image_id"):
+                return fail("No se pudo subir la imagen a SerpApi. " + error_text(status, payload))
+            image_id = str(payload["image_id"])
+            params = {"engine": "google_lens", "image_id": image_id, "api_key": key}
+        url = "https://serpapi.com/search.json?" + urllib.parse.urlencode(params)
+        status, resp = requester(url, timeout=SERPAPI_TIMEOUT)
+        payload = parse_json(resp)
+        if status != 200 or not isinstance(payload, dict) or payload.get("error"):
+            return fail(error_text(status, payload))
+        matches = parse_serpapi_lens(payload)
+        mode = "por URL" if image_url else "por imagen subida"
+        return {"status": "ok", "matches": matches, "mode": mode,
+                "message": f"Google Lens (SerpApi, {mode}): {len(matches)} coincidencias."}
+    except Exception as e:  # red, tiempo de espera, etc.
+        reason = getattr(e, "reason", e)
+        return fail(f"No se pudo consultar SerpApi: {_clean_text(str(reason) or e.__class__.__name__, 160)}")
+
+
+def _fmt_size(size):
+    return f"{size} bytes ({size / 1024:.1f} KB)"
+
+
+def _image_report_text(meta, links, serp):
+    lines = [
+        f"Imagen de Perfil + Busqueda Inversa - CazadorRecon v{VERSION}",
+        f"Fecha: {meta['generated_at']}",
+        "",
+        "Imagen:",
+        f"  Tipo de fuente: {meta['source_type']}",
+        f"  Fuente: {meta['label']}",
+    ]
+    if meta.get("public_url"):
+        lines.append(f"  URL publica de la imagen: {meta['public_url']}")
+    lines += [
+        f"  Archivo: {meta['path']}",
+        f"  Tamano: {_fmt_size(meta['size'])}",
+        f"  Formato: {meta['format']}",
+    ]
+    if meta.get("dimensions"):
+        lines.append(f"  Dimensiones: {meta['dimensions'][0]} x {meta['dimensions'][1]} px")
+    lines.append(f"  SHA-256: {meta['sha256']}")
+    for note in meta.get("notes") or []:
+        lines.append(f"  Nota: {note}")
+    lines.append("")
+    if links["by_url"]:
+        lines.append("Busqueda inversa por URL:")
+        for name, url in links["by_url"]:
+            lines.append(f"  {name}: {url}")
+        lines.append("")
+    lines.append("Subida manual (archivos locales o si un motor rechaza la URL):")
+    for name, url in links["upload"]:
+        lines.append(f"  {name}: {url}")
+    if not links["by_url"]:
+        lines.append("  (Sin URL publica de la imagen: sube el archivo manualmente en esos sitios.)")
+    lines += ["", "Google Lens automatico (SerpApi):", f"  {serp.get('message', '')}"]
+    for i, m in enumerate(serp.get("matches") or [], start=1):
+        head = f"  {i}. [{m['kind']}] {m['title'] or '(sin titulo)'}"
+        if m.get("source"):
+            head += f" - {m['source']}"
+        lines.append(head)
+        if m.get("link"):
+            lines.append(f"       {m['link']}")
+    lines += ["", "Notas:"]
+    lines += [f"  - {n}" for n in REVERSE_IMAGE_NOTES]
+    return "\n".join(lines) + "\n"
+
+
+def write_image_pdf(path, meta, links, serp):
+    """PDF 1.4 (sin dependencias) con los datos de la imagen y enlaces clicables de busqueda inversa."""
+    path = Path(path)
+    dark = (0.10, 0.14, 0.20)
+    green = (0.05, 0.45, 0.18)
+    gray = (0.40, 0.40, 0.40)
+    doc = _PdfDoc()
+    counts = [
+        (f"Formato: {meta['format']}", dark),
+        (f"Tamano: {meta['size'] / 1024:.1f} KB", dark),
+        (f"URL publica: {'si' if meta.get('public_url') else 'no'}", green if meta.get("public_url") else gray),
+    ]
+    y, header_next = _report_pdf_header(
+        doc, f"CazadorRecon v{VERSION} - Imagen y Busqueda Inversa", meta["label"],
+        [f"Fecha: {meta['generated_at']}"], counts, None)
+    lay = _ReportLayout(doc, header_next)
+
+    y = lay.section(y, "Imagen", dark)
+    y = lay.paragraph(y, f"Tipo de fuente: {meta['source_type']}", size=9, color=(0, 0, 0))
+    y = lay.paragraph(y, f"Fuente: {meta['label']}", size=9, color=(0, 0, 0))
+    if meta.get("public_url"):
+        y = lay.link_line(y, "URL publica:", meta["public_url"], size=9)
+    y = lay.paragraph(y, f"Archivo: {meta['path']}", size=9, color=(0, 0, 0))
+    y = lay.paragraph(y, f"Tamano: {_fmt_size(meta['size'])}", size=9, color=(0, 0, 0))
+    y = lay.paragraph(y, f"Formato: {meta['format']}", size=9, color=(0, 0, 0))
+    if meta.get("dimensions"):
+        y = lay.paragraph(y, f"Dimensiones: {meta['dimensions'][0]} x {meta['dimensions'][1]} px", size=9, color=(0, 0, 0))
+    y = lay.paragraph(y, f"SHA-256: {meta['sha256']}", size=9, color=(0, 0, 0))
+    for note in meta.get("notes") or []:
+        y = lay.paragraph(y, f"Nota: {note}", size=9)
+    y -= 6
+
+    if links["by_url"]:
+        y = lay.section(y, "Busqueda inversa por URL", dark)
+        for name, url in links["by_url"]:
+            y = lay.link_line(y, f"{name}:", url, size=9)
+        y -= 6
+    y = lay.section(y, "Subida manual", dark)
+    if not links["by_url"]:
+        y = lay.paragraph(y, "Archivo local sin URL publica: sube el archivo manualmente en estos sitios.", size=9)
+    else:
+        y = lay.paragraph(y, "Usa estos sitios si un motor rechaza la URL de la imagen.", size=9)
+    for name, url in links["upload"]:
+        y = lay.link_line(y, f"{name}:", url, size=9)
+    y -= 6
+
+    y = lay.section(y, "Google Lens automatico (SerpApi)", dark)
+    y = lay.paragraph(y, serp.get("message", ""), size=9, color=(0, 0, 0))
+    for i, m in enumerate(serp.get("matches") or [], start=1):
+        head = f"{i}. [{m['kind']}] {m['title'] or '(sin titulo)'}"
+        if m.get("source"):
+            head += f" - {m['source']}"
+        y = lay.paragraph(y, head, size=9, color=(0, 0, 0))
+        if m.get("link"):
+            y = lay.link_line(y, "   ", m["link"], size=8, indent=10)
+    y -= 6
+
+    y = lay.section(y, "Notas", gray)
+    for n in REVERSE_IMAGE_NOTES:
+        y = lay.paragraph(y, f"- {n}", size=8)
+    _report_pdf_footer(doc)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(doc.build(title=f"CazadorRecon v{VERSION} - Imagen - {meta['label']}"))
+    return path
+
+
+_IMAGE_HANDLERS = {
+    "telegram": _telegram_avatar,
+    "gravatar": _gravatar_avatar,
+    "github": _github_avatar,
+    "url": _direct_url_image,
+    "file": _local_file_image,
+}
+
+
+def _image_missing_label(source_type, raw):
+    if source_type == "gravatar":
+        email = normalize_email_arg(raw)
+        if email:
+            return f"Gravatar ({gravatar_hash(email)[:12]}..., dominio {email.split('@', 1)[1]})"
+    if source_type == "url":
+        return f"URL {display_url_without_query(raw)}"
+    if source_type == "file":
+        return f"Archivo local {Path(raw).name}"
+    return f"{source_type.capitalize()} {_clean_text(raw, 60)}"
+
+
+def _image_missing_report(source_type, raw, reason, open_pdf):
+    """Cuando no hay imagen publica (404), guarda igualmente un reporte con los enlaces de subida manual."""
+    label = _image_missing_label(source_type, raw)
+    meta = {
+        "source_type": source_type, "label": label, "public_url": "", "path": "(sin imagen)",
+        "size": 0, "format": "-", "sha256": "-", "dimensions": None,
+        "notes": [f"No se obtuvo imagen: {reason}"],
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    links = build_reverse_image_links(None)
+    serp = {"status": "skipped", "matches": [],
+            "message": "Sin imagen: no se realiza busqueda automatica en Google Lens."}
+    print("[i] Enlaces de subida manual:")
+    for name, url in links["upload"]:
+        print(f"    {name:<20} {url}")
+    stem = sanitize_filename(f"{source_type}_sin_imagen", "imagen", 60)
+    try:
+        txt_path = save_text("images", f"{stem}_{timestamp()}.txt", _image_report_text(meta, links, serp))
+        print(f"[+] Reporte guardado en: {txt_path}")
+        pdf_path = txt_path.with_suffix(".pdf")
+        write_image_pdf(pdf_path, meta, links, serp)
+        print(f"[+] PDF guardado en: {pdf_path}")
+        _pdf_open_after(pdf_path, open_pdf)
+    except Exception as e:
+        print(f"[!] No se pudo guardar el reporte: {e}")
+
+
+def image_recon(source, source_type="auto", open_pdf=True, serpapi_requester=None):
+    """
+    Descarga una foto de perfil publica (Telegram og:image, Gravatar, GitHub, URL directa) o usa un
+    archivo local, la guarda en results/images/ y genera enlaces de busqueda inversa (Google Lens,
+    Yandex, Bing, TinEye) en .txt y .pdf. Con SERPAPI_API_KEY consulta Google Lens via SerpApi.
+    Devuelve el dict de metadatos, o None si falla.
+    """
+    import hashlib
+
+    source_type = (source_type or "auto").strip().lower()
+    if source_type not in IMAGE_SOURCE_TYPES:
+        print(f"[!] Tipo de fuente no valido: '{_clean_text(source_type, 30)}'. Usa: {', '.join(IMAGE_SOURCE_TYPES)}.")
+        return None
+    raw = (source or "").strip()
+    if not raw:
+        print("[!] No se indico ninguna fuente de imagen.")
+        return None
+    note = ""
+    if source_type == "auto":
+        detected, raw, note = detect_image_source(raw)
+        if detected is None:
+            print("[!] No se indico ninguna fuente de imagen.")
+            return None
+        source_type = detected
+    elif source_type != "url":
+        m = re.match(r"^([A-Za-z]+):(.+)$", raw)
+        if m and _IMAGE_PREFIXES.get(m.group(1).lower()) == source_type and source_type != "file":
+            raw = m.group(2).strip()
+    if note:
+        print(note)
+
+    print(f"\n[+] Imagen de perfil ({source_type})...", flush=True)
+    try:
+        got = _IMAGE_HANDLERS[source_type](raw)
+    except ImageReconError as e:
+        print(f"[!] {e}")
+        if "404" in str(e):
+            _image_missing_report(source_type, raw, str(e), open_pdf)
+        return None
+    except OSError as e:
+        print(f"[!] Error de archivo o red: {_clean_text(str(e), 120)}")
+        return None
+
+    data, fmt = got["data"], got["fmt"]
+    ts = timestamp()
+    folder = ensure_results_dir("images")
+    stem = sanitize_filename(got["name"], "imagen", 60)
+    if source_type == "file":
+        image_path = got["local_path"]
+    else:
+        image_path = folder / f"{stem}_{ts}.{IMAGE_FORMAT_EXT[fmt]}"
+        image_path.write_bytes(data)
+
+    meta = {
+        "source_type": source_type,
+        "label": got["label"],
+        "public_url": got.get("public_url") or "",
+        "path": str(image_path),
+        "size": len(data),
+        "format": fmt,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "dimensions": image_dimensions(data, fmt),
+        "notes": list(got.get("notes") or []),
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    print(f"[+] Fuente: {meta['label']}")
+    if meta["public_url"]:
+        print(f"[+] URL publica de la imagen: {meta['public_url']}")
+    print(f"[+] Imagen {'usada' if source_type == 'file' else 'guardada'}: {image_path}")
+    dims = f", {meta['dimensions'][0]}x{meta['dimensions'][1]} px" if meta["dimensions"] else ""
+    print(f"    {fmt}, {_fmt_size(meta['size'])}{dims}")
+    print(f"    SHA-256: {meta['sha256']}")
+    for n in meta["notes"]:
+        print(f"[i] {n}")
+
+    links = build_reverse_image_links(meta["public_url"])
+    print("\n[+] Busqueda inversa:")
+    for name, url in links["by_url"]:
+        print(f"    {name:<20} {url}")
+    print("    Subida manual:")
+    for name, url in links["upload"]:
+        print(f"    {name:<20} {url}")
+
+    key_set = bool(os.environ.get("SERPAPI_API_KEY", "").strip())
+    if key_set:
+        print("\n[*] Consultando Google Lens via SerpApi...", flush=True)
+    if meta["public_url"]:
+        serp = serpapi_lens_search(image_url=meta["public_url"], requester=serpapi_requester)
+    else:
+        serp = serpapi_lens_search(file_path=image_path, image_format=fmt, requester=serpapi_requester)
+    tag = {"ok": "[+]", "skipped": "[i]", "error": "[!]"}.get(serp["status"], "[i]")
+    print(f"\n{tag} {serp['message']}")
+    for i, mch in enumerate(serp.get("matches") or [], start=1):
+        head = f"    {i}. [{mch['kind']}] {mch['title'] or '(sin titulo)'}"
+        if mch.get("source"):
+            head += f" - {mch['source']}"
+        print(head)
+        if mch.get("link"):
+            print(f"         {mch['link']}")
+
+    base = f"{stem}_{ts}"
+    txt_path = save_text("images", f"{base}.txt", _image_report_text(meta, links, serp))
+    print(f"\n[+] Reporte guardado en: {txt_path}")
+    try:
+        pdf_path = txt_path.with_suffix(".pdf")
+        write_image_pdf(pdf_path, meta, links, serp)
+        print(f"[+] PDF guardado en: {pdf_path}")
+        _pdf_open_after(pdf_path, open_pdf)
+    except Exception as e:
+        print(f"[!] No se pudo generar el PDF de la imagen: {e}. El archivo .txt se conserva.")
+    meta["txt"] = str(txt_path)
+    meta["links"] = links
+    meta["serpapi"] = serp
+    return meta
+
+
+def image_recon_menu():
+    """Opcion 13 del menu: pregunta el tipo de fuente y el valor."""
+    print("\nTipo de fuente:  1) Telegram   2) Gravatar (email)   3) GitHub   4) URL directa   5) Archivo local")
+    choice = input("Opcion [Enter = automatico]: ").strip()
+    types = {"1": "telegram", "2": "gravatar", "3": "github", "4": "url", "5": "file", "": "auto"}
+    if choice not in types:
+        print("[!] Opcion no valida. Usa 1-5 o Enter.")
+        return None
+    prompts = {
+        "telegram": "Usuario Telegram (@usuario, usuario o https://t.me/usuario): ",
+        "gravatar": "Email: ",
+        "github": "Usuario GitHub: ",
+        "url": "URL directa de la imagen (http/https): ",
+        "file": "Ruta del archivo de imagen local: ",
+        "auto": "Fuente (usuario, @usuario, email, URL o ruta de archivo): ",
+    }
+    kind = types[choice]
+    value = input(prompts[kind]).strip().strip('"').strip("'") if kind == "file" else input(prompts[kind])
+    return image_recon(value, source_type=kind)
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -3337,6 +4238,10 @@ def build_parser():
                         help="Ignorant: revisa un telefono en Amazon, Instagram y Snapchat y genera PDF")
     parser.add_argument("--pivot", metavar="EMAIL",
                         help="Pivote correo -> usuario: candidatos, Gravatar publico y enlaces a redes (PDF)")
+    parser.add_argument("--image", metavar="FUENTE",
+                        help="imagen de perfil (Telegram, Gravatar, GitHub, URL o archivo local) y busqueda inversa (PDF)")
+    parser.add_argument("--image-type", choices=list(IMAGE_SOURCE_TYPES), default="auto",
+                        help="tipo de fuente para --image (por defecto: auto)")
     parser.add_argument("--no-anim", action="store_true",
                         help="no muestra la animacion de inicio del menu interactivo")
     parser.add_argument("--no-open", action="store_true",
@@ -3378,6 +4283,8 @@ def main(argv=None):
             return 0 if ignorant_lookup(args.ignorant) else 1
         if args.pivot is not None:
             return 0 if email_pivot(args.pivot) else 1
+        if args.image is not None:
+            return 0 if image_recon(args.image, source_type=args.image_type) else 1
         # Sin opciones o con --menu: menu interactivo
         if should_play_animation(args.no_anim):
             play_hunter_animation()
