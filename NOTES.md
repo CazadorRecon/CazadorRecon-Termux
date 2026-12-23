@@ -24,7 +24,7 @@ Documento de mantenimiento de `cazadorrecon.py`.
 - **Holehe** (OSINT de email) agregado como opcion 3 del menu, como ya listaba el README. Se ejecuta con `--no-clear --no-color` dentro de `results/holehe/`; la salida se captura, se muestra y se guarda en `results/holehe/<email>_<fecha>.txt`. No se usa `-C` porque holehe 1.61 termina con `exit("All results...")` y devuelve codigo 1 aunque haya funcionado, lo que se confundiria con un error.
 - Resultados de Info de Telefono guardados en `results/phone/` (ubicacion, operador, zona horaria, pais/region, tipo de linea, validez).
 - TikTok guarda una nota con la URL del perfil en `results/tiktok/`.
-- WhatsApp y Telegram muestran `[!] En desarrollo / pendiente`.
+- WhatsApp y Telegram mostraban `[!] En desarrollo / pendiente` (implementados despues, ver abajo).
 - Opcion invalida en el menu muestra un aviso.
 
 ### Archivos agregados
@@ -108,8 +108,34 @@ python cazadorrecon.py --phone +12025550123
 python cazadorrecon.py < /dev/null   # menu con entrada cerrada, debe salir con codigo 0
 ```
 
+## Telegram OSINT, WhatsApp OSINT y animacion de inicio (actualizacion posterior)
+
+Pedido del usuario: desarrollar las opciones de Telegram y WhatsApp y agregar una animacion estilo terminal de un cazador disparandole a un ave al abrir el programa.
+
+### Telegram OSINT (opcion 5, `--telegram USUARIO`)
+- `normalize_telegram_username` acepta `usuario`, `@usuario`, `t.me/usuario`, `https://t.me/usuario` (tambien `telegram.me` y `/s/`) y exige `^[A-Za-z0-9_]{4,32}$`. Cualquier otra cosa (espacios, `;`, rutas, otros dominios) se rechaza sin hacer ninguna peticion.
+- Descarga `https://t.me/<usuario>` con `urllib.request` (User-Agent propio, timeout 12 s, limite de tamano). No necesita paquetes externos.
+- Analiza el HTML con `html.parser`: `og:title`, `og:description`, `og:image`, `tgme_page_title`, `tgme_page_description`, `tgme_page_extra`, enlaces de accion y foto. `<br>` se convierte en espacio.
+- Clasificacion observada en paginas reales: "N subscribers" = canal; "N members[, N online]" = grupo; "N monthly users" o boton "Start Bot" = bot; solo `@usuario` = usuario. Si no hay `tgme_page_title` y `og:title` es "Telegram: Contact @..." (o la descripcion dice "If you have Telegram, you can contact..."), se informa "No encontrado o sin perfil publico".
+- Guarda `results/telegram/<usuario>_<fecha>.txt`. Errores HTTP o de red: mensaje claro, sin traceback, sin `[OK]` y sin guardar.
+- Codigo de salida de `--telegram`: 0 si se obtuvo y analizo la pagina (aunque el usuario no exista), 1 si el usuario no es valido o falla la consulta.
+
+### WhatsApp OSINT (opcion 4, `--whatsapp NUMERO`)
+- Rechaza entradas que no pasan `normalize_phone_arg` (inyecciones, opciones, longitudes invalidas) y reutiliza `phone_lookup(..., save=False)`, que instala `phonenumbers` si falta y respeta `--no-auto-install`. Numeros no validos: no se generan enlaces.
+- Muestra E.164, digitos internacionales, pais/region, ubicacion, operadora, tipo de linea, validez y zona horaria, mas `https://wa.me/<digitos>` y `https://api.whatsapp.com/send?phone=<digitos>`.
+- Consulta opcional de `api.whatsapp.com/send?phone=<digitos>` solo para mostrar codigo HTTP y titulo; los errores de red se informan sin traceback.
+- Honestidad: esa pagina responde HTTP 200 para cualquier numero, asi que el estado siempre es "NO VERIFICADO" y se imprime: "[i] Nota: WhatsApp no confirma públicamente si un número tiene cuenta sin sesión autenticada o API oficial/de terceros. Usa los enlaces de arriba para verificarlo manualmente."
+- Guarda `results/whatsapp/<digitos>_<fecha>.txt`. Salida de `--whatsapp`: 0 si el numero es valido, 1 si no.
+
+### Animacion de inicio
+- `play_hunter_animation()`: 12 cuadros ASCII (solo caracteres ASCII, maximo 56 columnas) de unos 2,2 s. El ave cruza el cielo, el cazador levanta y apunta el rifle, dispara (`* BANG!`), la bala viaja, impacto (`POW!` y plumas), el ave cae y aparece el banner `CazadorRecon v21.0`.
+- Redibuja con `\033[H\033[2J`. `Ctrl+C` durante la animacion la salta y abre el menu.
+- Se reproduce al abrir el menu (`--menu` o sin opciones) solo si stdin y stdout son terminal (isatty) y no se paso `--no-anim`. Nunca con `--help`, `--version`, `--phone`, `--phoneinfoga`, `--telegram`, `--whatsapp` ni con salida redirigida.
+- `--anim` reproduce la animacion una vez y sale. `--no-anim` y `--anim` aparecen en `--help`.
+- Los imports de nivel superior siguen siendo solo de la biblioteca estandar (`time`, `textwrap`, `urllib`, `html.parser` se importan dentro de las funciones).
+
 ## Roadmap sugerido
-1. Implementar WhatsApp OSINT (por ejemplo, enlaces `wa.me` y verificacion basica) y Telegram OSINT (perfil publico `t.me/<usuario>`), guardando en `results/whatsapp/` y `results/telegram/`.
+1. (Hecho) WhatsApp OSINT y Telegram OSINT implementados.
 2. Agregar flags CLI directos para las demas herramientas (`--sherlock`, `--maigret`, `--holehe`, `--tiktok`) para uso sin menu.
 3. Permitir un pais por defecto (ej. `--region MX`) para numeros sin `+`.
 4. Exportar resultados en JSON ademas de texto.

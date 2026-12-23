@@ -279,13 +279,18 @@ class TestExternalTools(BaseCase):
 
 
 class TestPlaceholdersAndTikTok(BaseCase):
-    def test_whatsapp_pending(self):
-        _, out = self.capture(cz.whatsapp_osint, "+12025550123")
-        self.assertIn("En desarrollo / pendiente", out)
+    def test_whatsapp_no_longer_pending(self):
+        with mock.patch.object(cz, "_whatsapp_public_check",
+                               return_value={"url": "", "status": 200, "titulo": "Share on WhatsApp", "error": ""}):
+            ok, out = self.capture(cz.whatsapp_osint, "+12025550123")
+        self.assertTrue(ok)
+        self.assertNotIn("En desarrollo / pendiente", out)
 
-    def test_telegram_pending(self):
-        _, out = self.capture(cz.telegram_osint, "usuario")
-        self.assertIn("En desarrollo / pendiente", out)
+    def test_telegram_no_longer_pending(self):
+        with mock.patch.object(cz, "_http_get", return_value=(200, TG_CHANNEL_HTML)):
+            ok, out = self.capture(cz.telegram_osint, "telegram")
+        self.assertTrue(ok)
+        self.assertNotIn("En desarrollo / pendiente", out)
 
     def test_tiktok_saves_note(self):
         path, out = self.capture(cz.tiktok_osint, "@mi.usuario")
@@ -986,6 +991,473 @@ class TestMenuNumbering(BaseCase):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         self.assertIn("1 al 10", out)
+
+
+# ---------------------------------------------------------------------------
+# Telegram / WhatsApp / animacion
+# ---------------------------------------------------------------------------
+
+def _tg_page(title, extra_divs="", og_title=None, og_desc="", og_image="https://cdn1.telesco.pe/file/x.jpg",
+             action="View in Telegram", desc=None, photo=True):
+    og_title = title if og_title is None else og_title
+    desc_html = f'<div class="tgme_page_description" dir="auto">{desc}</div>' if desc is not None else ""
+    photo_html = '<img class="tgme_page_photo_image" src="x">' if photo else ""
+    return (
+        '<!DOCTYPE html><html><head>'
+        f'<meta property="og:title" content="{og_title}">'
+        f'<meta property="og:image" content="{og_image}">'
+        f'<meta property="og:description" content="{og_desc}">'
+        f'</head><body><div class="tgme_page_wrap"><div class="tgme_page">{photo_html}'
+        f'<div class="tgme_page_title" dir="auto"><span dir="auto">{title}</span></div>'
+        f'{extra_divs}{desc_html}'
+        f'<div class="tgme_page_action"><a class="tgme_action_button_new" href="tg://resolve">{action}</a></div>'
+        '</div></div></body></html>'
+    )
+
+
+TG_CHANNEL_HTML = _tg_page(
+    "Telegram News &#10004;",
+    '<div class="tgme_page_extra">8 906 167 subscribers</div>',
+    og_desc="The official Telegram on Telegram.",
+    desc="The official Telegram on Telegram. Much recursion.",
+)
+TG_GROUP_HTML = _tg_page(
+    "Python", '<div class="tgme_page_extra">91 422 members, 4 561 online</div>',
+    desc="A group about the Python programming language.",
+)
+TG_BOT_HTML = _tg_page(
+    "BotFather &#10004;",
+    '<div class="tgme_page_extra">@BotFather</div><div class="tgme_page_extra">7 772 708 monthly users</div>',
+    desc="BotFather is the one bot to rule them all.", action="Start Bot",
+)
+TG_USER_HTML = _tg_page(
+    "Juiced", '<div class="tgme_page_extra">@picasso</div>',
+    og_desc="You can contact @picasso right away.", action="Send Message",
+)
+TG_MISSING_HTML = (
+    '<!DOCTYPE html><html><head>'
+    '<meta property="og:title" content="Telegram: Contact @nadie_xyz_99999">'
+    '<meta property="og:image" content="https://telegram.org/img/t_logo_2x.png">'
+    '<meta property="og:description" content="">'
+    '</head><body><div class="tgme_page_wrap"><div class="tgme_page">'
+    '<div class="tgme_page_photo"><i class="tgme_icon_user"></i></div>'
+    '<div class="tgme_page_description">If you have <strong>Telegram</strong>, you can contact '
+    '@nadie_xyz_99999 right away.</div>'
+    '<div class="tgme_page_action"><a class="tgme_action_button_new" href="tg://resolve">Send Message</a></div>'
+    '</div></div></body></html>'
+)
+
+
+class TestTelegramUsername(unittest.TestCase):
+    def test_valid_forms(self):
+        cases = {
+            "telegram": "telegram",
+            "@telegram": "telegram",
+            "  @durov ": "durov",
+            "https://t.me/telegram": "telegram",
+            "http://t.me/telegram/": "telegram",
+            "t.me/telegram": "telegram",
+            "https://t.me/s/telegram": "telegram",
+            "https://telegram.me/BotFather": "BotFather",
+            "abcd": "abcd",
+            "a" * 32: "a" * 32,
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(cz.normalize_telegram_username(raw), expected)
+
+    def test_invalid_and_injection(self):
+        bad = ["", "   ", "@", "abc", "a" * 33, "user name", "user-name", "usuario.punto",
+               "'; rm -rf /; #'", "$(whoami)", "abc;id", "../../etc", "https://evil.com/telegram",
+               "https://t.me/telegram/123", "t.me/../abcd", "@@telegram", "<script>", "--help",
+               "https://t.me/", None]
+        for raw in bad:
+            with self.subTest(raw=raw):
+                self.assertIsNone(cz.normalize_telegram_username(raw))
+
+    def test_invalid_makes_no_request(self):
+        for raw in ["abc", "'; rm -rf /; #'", "https://evil.com/telegram"]:
+            with self.subTest(raw=raw), mock.patch.object(cz, "_http_get") as get:
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    result = cz.run_telegram(raw)
+                self.assertIsNone(result)
+                get.assert_not_called()
+                self.assertIn("no valido", buf.getvalue())
+
+
+class TestTelegramParser(unittest.TestCase):
+    def test_channel(self):
+        d = cz.parse_telegram_page(TG_CHANNEL_HTML, "telegram")
+        self.assertTrue(d["existe"])
+        self.assertEqual(d["tipo"], "canal")
+        self.assertEqual(d["nombre"], "Telegram News")
+        self.assertTrue(d["verificado"])
+        self.assertEqual(d["miembros"], "8 906 167 subscribers")
+        self.assertIn("Much recursion", d["descripcion"])
+        self.assertEqual(d["og_title"], "Telegram News ✔")
+
+    def test_group(self):
+        d = cz.parse_telegram_page(TG_GROUP_HTML, "Python")
+        self.assertTrue(d["existe"])
+        self.assertEqual(d["tipo"], "grupo")
+        self.assertEqual(d["miembros"], "91 422 members, 4 561 online")
+
+    def test_bot(self):
+        d = cz.parse_telegram_page(TG_BOT_HTML, "BotFather")
+        self.assertEqual(d["tipo"], "bot")
+        self.assertIn("monthly users", d["extra"])
+
+    def test_personal_profile(self):
+        d = cz.parse_telegram_page(TG_USER_HTML, "picasso")
+        self.assertTrue(d["existe"])
+        self.assertEqual(d["tipo"], "usuario")
+        self.assertEqual(d["nombre"], "Juiced")
+        self.assertEqual(d["extra"], "@picasso")
+        self.assertEqual(d["miembros"], "")
+        self.assertEqual(d["og_description"], "")  # texto generico de Telegram, no es bio
+
+    def test_nonexistent_generic_page(self):
+        d = cz.parse_telegram_page(TG_MISSING_HTML, "nadie_xyz_99999")
+        self.assertFalse(d["existe"])
+        self.assertEqual(d["nombre"], "")
+        self.assertTrue(d["imagen_generica"])
+
+    def test_malformed_html_no_crash(self):
+        d = cz.parse_telegram_page("<div class='tgme_page_title'><span>roto", "abcd")
+        self.assertIn("existe", d)
+        self.assertFalse(cz.parse_telegram_page("", "abcd")["existe"])
+
+    def test_br_becomes_space(self):
+        html = _tg_page("Durov", '<div class="tgme_page_extra">5 subscribers</div>',
+                        desc="Uno.<br/><br/>Dos.")
+        self.assertEqual(cz.parse_telegram_page(html, "durov")["descripcion"], "Uno. Dos.")
+
+
+class TestTelegramRun(BaseCase):
+    def test_channel_report_saved(self):
+        with mock.patch.object(cz, "_http_get", return_value=(200, TG_CHANNEL_HTML)) as get:
+            data, out = self.capture(cz.run_telegram, "@telegram")
+        self.assertIsNotNone(data)
+        self.assertEqual(get.call_args.args[0], "https://t.me/telegram")
+        self.assertIn("Perfil publico encontrado", out)
+        self.assertIn("canal", out)
+        self.assertIn("Telegram News", out)
+        self.assertIn("8 906 167 subscribers", out)
+        self.assertIn("https://t.me/telegram", out)
+        saved = list((self.results / "telegram").glob("*.txt"))
+        self.assertEqual(len(saved), 1)
+        self.assertTrue(saved[0].name.startswith("telegram_"))
+        text = saved[0].read_text(encoding="utf-8")
+        self.assertIn("Tipo aproximado: canal", text)
+        self.assertEqual(data["archivo"], str(saved[0]))
+
+    def test_url_form_and_personal(self):
+        with mock.patch.object(cz, "_http_get", return_value=(200, TG_USER_HTML)) as get:
+            data, out = self.capture(cz.run_telegram, "https://t.me/picasso")
+        self.assertEqual(get.call_args.args[0], "https://t.me/picasso")
+        self.assertEqual(data["tipo"], "usuario")
+        self.assertIn("Juiced", out)
+
+    def test_nonexistent_reported_honestly(self):
+        with mock.patch.object(cz, "_http_get", return_value=(200, TG_MISSING_HTML)):
+            data, out = self.capture(cz.run_telegram, "nadie_xyz_99999")
+        self.assertIsNotNone(data)
+        self.assertFalse(data["existe"])
+        self.assertIn("No encontrado o sin perfil publico", out)
+        self.assertNotIn("Perfil publico encontrado", out)
+        saved = list((self.results / "telegram").glob("*.txt"))
+        self.assertEqual(len(saved), 1)
+
+    def test_network_error(self):
+        import urllib.error
+        with mock.patch.object(cz, "_http_get", side_effect=urllib.error.URLError("sin red")):
+            data, out = self.capture(cz.run_telegram, "telegram")
+        self.assertIsNone(data)
+        self.assertIn("No se pudo conectar", out)
+        self.assertNotIn("[OK]", out)
+        self.assertNotIn("Traceback", out)
+        self.assertFalse((self.results / "telegram").exists())
+
+    def test_http_error(self):
+        import urllib.error
+        err = urllib.error.HTTPError("https://t.me/telegram", 503, "Service Unavailable", {}, None)
+        with mock.patch.object(cz, "_http_get", side_effect=err):
+            data, out = self.capture(cz.run_telegram, "telegram")
+        self.assertIsNone(data)
+        self.assertIn("503", out)
+        self.assertNotIn("[OK]", out)
+
+    def test_timeout(self):
+        with mock.patch.object(cz, "_http_get", side_effect=TimeoutError("timed out")):
+            data, out = self.capture(cz.run_telegram, "telegram")
+        self.assertIsNone(data)
+        self.assertIn("No se pudo conectar", out)
+
+    def test_menu_option_5(self):
+        with mock.patch.object(cz, "telegram_osint") as tg, \
+             mock.patch("builtins.input", side_effect=["5", "10"]):
+            code, _ = self.capture(cz.main, [])
+        self.assertEqual(code, 0)
+        tg.assert_called_once_with()
+
+
+WA_OK = {"url": "https://api.whatsapp.com/send?phone=12025550123", "status": 200,
+         "titulo": "Share on WhatsApp", "error": ""}
+
+
+class TestWhatsApp(BaseCase):
+    def test_valid_number_links_and_report(self):
+        with mock.patch.object(cz, "_whatsapp_public_check", return_value=dict(WA_OK)) as chk:
+            data, out = self.capture(cz.run_whatsapp, "+1 (202) 555-0123")
+        self.assertIsNotNone(data)
+        chk.assert_called_once_with("12025550123")
+        self.assertIn("+12025550123", out)
+        self.assertIn("https://wa.me/12025550123", out)
+        self.assertIn("https://api.whatsapp.com/send?phone=12025550123", out)
+        self.assertIn("Washington", out)
+        self.assertIn("America/New_York", out)
+        self.assertIn("NO VERIFICADO", out)
+        self.assertIn(cz.WHATSAPP_NOTE, out)
+        saved = list((self.results / "whatsapp").glob("*.txt"))
+        self.assertEqual(len(saved), 1)
+        self.assertTrue(saved[0].name.startswith("12025550123_"))
+        text = saved[0].read_text(encoding="utf-8")
+        for needle in ("https://wa.me/12025550123", "https://api.whatsapp.com/send?phone=12025550123",
+                       "E.164: +12025550123", "Pais/Region: US", cz.WHATSAPP_NOTE[5:]):
+            self.assertIn(needle, text)
+        # No guarda tambien en results/phone
+        self.assertFalse((self.results / "phone").exists())
+
+    def test_never_claims_registered(self):
+        with mock.patch.object(cz, "_whatsapp_public_check", return_value=dict(WA_OK)):
+            _, out = self.capture(cz.run_whatsapp, "+12025550123")
+        low = out.lower()
+        for claim in ("tiene whatsapp:", "tiene whatsapp si", "registrado en whatsapp", "[ok]"):
+            self.assertNotIn(claim, low)
+        self.assertIn("no indica si tiene whatsapp", low)
+
+    def test_invalid_and_injection(self):
+        for bad in ["", "   ", "abc", "no-es-un-numero", "'; touch /tmp/x; #'", "$(id)", "--help",
+                    "+1202555", "+999999999999999"]:
+            with self.subTest(bad=bad), mock.patch.object(cz, "_whatsapp_public_check") as chk:
+                data, out = self.capture(cz.run_whatsapp, bad)
+                self.assertIsNone(data)
+                chk.assert_not_called()
+                self.assertNotIn("Traceback", out)
+                self.assertNotIn("wa.me", out)
+        self.assertFalse((self.results / "whatsapp").exists())
+
+    def test_network_error_is_clean(self):
+        fail = {"url": "x", "status": None, "titulo": "", "error": "sin red"}
+        with mock.patch.object(cz, "_whatsapp_public_check", return_value=fail):
+            data, out = self.capture(cz.run_whatsapp, "+12025550123")
+        self.assertIsNotNone(data)
+        self.assertIn("No se pudo consultar api.whatsapp.com", out)
+        self.assertIn(cz.WHATSAPP_NOTE, out)
+        self.assertNotIn("Traceback", out)
+
+    def test_public_check_handles_errors(self):
+        import urllib.error
+        with mock.patch.object(cz, "_http_get", side_effect=urllib.error.URLError("dns")):
+            r = cz._whatsapp_public_check("12025550123")
+        self.assertIsNone(r["status"])
+        self.assertIn("dns", r["error"])
+        err = urllib.error.HTTPError("u", 404, "nf", {}, None)
+        with mock.patch.object(cz, "_http_get", side_effect=err):
+            r = cz._whatsapp_public_check("12025550123")
+        self.assertEqual(r["status"], 404)
+        html = ('<html><head><title>Share on WhatsApp</title>'
+                '<meta property="og:title" content="Share on WhatsApp"></head></html>')
+        with mock.patch.object(cz, "_http_get", return_value=(200, html)) as get:
+            r = cz._whatsapp_public_check("12025550123")
+        self.assertEqual(get.call_args.args[0], "https://api.whatsapp.com/send?phone=12025550123")
+        self.assertEqual(r["status"], 200)
+        self.assertEqual(r["titulo"], "Share on WhatsApp")
+
+    def test_no_web_check_option(self):
+        with mock.patch.object(cz, "_whatsapp_public_check") as chk:
+            data, out = self.capture(cz.run_whatsapp, "+12025550123", check_web=False)
+        chk.assert_not_called()
+        self.assertIsNotNone(data)
+
+    def test_respects_no_auto_install(self):
+        with mock.patch.object(cz, "AUTO_INSTALL", False), \
+             mock.patch.object(cz, "ensure_python_package", return_value=None) as ens, \
+             mock.patch.object(cz, "_whatsapp_public_check") as chk:
+            data, _ = self.capture(cz.run_whatsapp, "+12025550123")
+        self.assertIsNone(data)
+        ens.assert_called_once_with("phonenumbers")
+        chk.assert_not_called()
+
+    def test_menu_option_4(self):
+        with mock.patch.object(cz, "whatsapp_osint") as wa, \
+             mock.patch("builtins.input", side_effect=["4", "10"]):
+            code, _ = self.capture(cz.main, [])
+        self.assertEqual(code, 0)
+        wa.assert_called_once_with()
+
+
+class TestTelegramWhatsAppCLI(BaseCase):
+    def test_help_lists_flags(self):
+        p = run_cli("--help")
+        for flag in ("--telegram", "--whatsapp", "--no-anim", "--anim"):
+            self.assertIn(flag, p.stdout)
+
+    def test_cli_telegram_invalid(self):
+        p = run_cli("--telegram", "a;b")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("no valido", p.stdout)
+        self.assertNotIn("Traceback", p.stderr)
+
+    def test_cli_telegram_success_and_failure(self):
+        with mock.patch.object(cz, "run_telegram", return_value={"existe": True}) as rt:
+            self.assertEqual(cz.main(["--telegram", "telegram"]), 0)
+            rt.assert_called_once_with("telegram")
+        with mock.patch.object(cz, "run_telegram", return_value=None):
+            self.assertEqual(cz.main(["--telegram", "abc"]), 1)
+
+    def test_cli_whatsapp_invalid(self):
+        p = run_cli("--whatsapp", "abc")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("Numero no valido", p.stdout)
+        p = run_cli("--whatsapp=--version")
+        self.assertEqual(p.returncode, 1)
+
+    def test_cli_whatsapp_success(self):
+        tmp = tempfile.mkdtemp()
+        with mock.patch.object(cz, "RESULT_DIR", Path(tmp)), \
+             mock.patch.object(cz, "_whatsapp_public_check", return_value=dict(WA_OK)):
+            code, out = self.capture(cz.main, ["--whatsapp", "+12025550123"])
+        self.assertEqual(code, 0)
+        self.assertIn("https://wa.me/12025550123", out)
+        self.assertTrue(list((Path(tmp) / "whatsapp").glob("*.txt")))
+
+
+class _FakeTTY(io.StringIO):
+    def __init__(self, tty=True):
+        super().__init__()
+        self._tty = tty
+
+    def isatty(self):
+        return self._tty
+
+
+class TestHunterAnimation(BaseCase):
+    def test_frames_content_and_width(self):
+        frames = cz.hunter_animation_frames()
+        self.assertGreaterEqual(len(frames), 10)
+        self.assertLessEqual(len(frames), 14)
+        for f in frames:
+            for line in f.split("\n"):
+                self.assertLessEqual(len(line), 58, repr(line))
+                self.assertTrue(all(ord(ch) < 128 for ch in line), repr(line))
+        joined = "\n".join(frames)
+        self.assertIn("/__\\", joined)          # sombrero del cazador
+        self.assertIn("(o  o)", joined)         # cazador
+        self.assertIn("(o)<", joined)           # ave
+        self.assertIn("BANG!", joined)
+        self.assertIn("POW!", joined)
+        self.assertIn("____/", joined)          # rifle apuntando
+        self.assertIn("C a z a d o r R e c o n   v21.0", frames[-1])
+        self.assertLessEqual(cz.ANIMATION_MAX_WIDTH, 58)
+
+    def test_play_renders_frames_with_ansi_clear(self):
+        out = io.StringIO()
+        with mock.patch("time.sleep") as sl:
+            ok = cz.play_hunter_animation(stream=out)
+        self.assertTrue(ok)
+        text = out.getvalue()
+        self.assertEqual(text.count("\033[H\033[2J"), len(cz.hunter_animation_frames()))
+        self.assertIn("BANG!", text)
+        self.assertIn("v21.0", text)
+        self.assertTrue(sl.called)
+        total = sum(c.args[0] for c in sl.call_args_list)
+        self.assertGreaterEqual(total, 1.5)
+        self.assertLessEqual(total, 3.0)
+
+    def test_keyboard_interrupt_skips_cleanly(self):
+        out = io.StringIO()
+        with mock.patch("time.sleep", side_effect=KeyboardInterrupt):
+            ok = cz.play_hunter_animation(stream=out)
+        self.assertFalse(ok)
+
+    def test_keyboard_interrupt_during_animation_opens_menu(self):
+        with mock.patch.object(cz, "should_play_animation", return_value=True), \
+             mock.patch.object(cz, "play_hunter_animation", wraps=cz.play_hunter_animation) as play, \
+             mock.patch("time.sleep", side_effect=KeyboardInterrupt), \
+             mock.patch("builtins.input", side_effect=["10"]):
+            code, out = self.capture(cz.main, [])
+        self.assertEqual(code, 0)
+        play.assert_called_once()
+        self.assertIn("10. Salir", out)
+        self.assertIn("Finalizado", out)
+
+    def test_should_play_rules(self):
+        with mock.patch.object(cz.sys, "stdout", _FakeTTY(True)), \
+             mock.patch.object(cz.sys, "stdin", _FakeTTY(True)):
+            self.assertTrue(cz.should_play_animation(False))
+            self.assertFalse(cz.should_play_animation(True))  # --no-anim
+        with mock.patch.object(cz.sys, "stdout", _FakeTTY(False)), \
+             mock.patch.object(cz.sys, "stdin", _FakeTTY(True)):
+            self.assertFalse(cz.should_play_animation(False))
+        with mock.patch.object(cz.sys, "stdout", _FakeTTY(True)), \
+             mock.patch.object(cz.sys, "stdin", _FakeTTY(False)):
+            self.assertFalse(cz.should_play_animation(False))
+
+    def _menu_call(self, argv):
+        with mock.patch.object(cz, "should_play_animation", return_value=True) as spa, \
+             mock.patch.object(cz, "play_hunter_animation") as play, \
+             mock.patch("builtins.input", side_effect=["10"]):
+            code, _ = self.capture(cz.main, argv)
+        self.assertEqual(code, 0)
+        return play.called, spa.call_args
+
+    def test_menu_plays_animation(self):
+        for argv in ([], ["--menu"]):
+            with self.subTest(argv=argv):
+                played, call = self._menu_call(argv)
+                self.assertTrue(played)
+                self.assertEqual(call.args, (False,))
+
+    def test_menu_no_anim_flag_passed(self):
+        played, call = self._menu_call(["--no-anim"])
+        self.assertTrue(played)
+        self.assertEqual(call.args, (True,))
+
+    def test_menu_skipped_when_not_tty(self):
+        # En las pruebas stdout no es TTY: nunca se reproduce.
+        p = run_cli(stdin="10\n")
+        self.assertEqual(p.returncode, 0)
+        self.assertNotIn("\033[2J", p.stdout)
+
+    def test_direct_flags_never_animate(self):
+        with mock.patch.object(cz, "should_play_animation", return_value=True), \
+             mock.patch.object(cz, "play_hunter_animation") as play, \
+             mock.patch.object(cz, "run_telegram", return_value={}), \
+             mock.patch.object(cz, "run_whatsapp", return_value={}), \
+             mock.patch.object(cz, "run_phoneinfoga", return_value=True), \
+             mock.patch.object(cz, "phone_lookup", return_value={}):
+            for argv in (["--telegram", "telegram"], ["--whatsapp", "+12025550123"],
+                         ["--phone", "+12025550123"], ["--phoneinfoga", "+12025550123"]):
+                with self.subTest(argv=argv):
+                    self.capture(cz.main, argv)
+            for argv in (["--help"], ["--version"]):
+                with self.subTest(argv=argv), self.assertRaises(SystemExit):
+                    self.capture(cz.main, argv)
+        play.assert_not_called()
+
+    def test_anim_flag_previews_once_and_exits(self):
+        with mock.patch.object(cz, "play_hunter_animation", return_value=True) as play, \
+             mock.patch.object(cz, "text_menu") as menu:
+            code, _ = self.capture(cz.main, ["--anim"])
+        self.assertEqual(code, 0)
+        play.assert_called_once()
+        menu.assert_not_called()
+        p = run_cli("--anim")
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("BANG!", p.stdout)
+        self.assertNotIn("Opcion (1-10)", p.stdout)
 
 
 if __name__ == "__main__":

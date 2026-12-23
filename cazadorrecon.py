@@ -29,6 +29,8 @@ LOCAL_BIN_DIR = SCRIPT_DIR / "bin"
 
 PROXIES_FILE = SCRIPT_DIR / "proxies.txt"
 
+HTTP_USER_AGENT = "Mozilla/5.0 (compatible; CazadorRecon/" + VERSION + ")"
+
 
 # ---------------------------------------------------------------------------
 # Utilidades
@@ -637,18 +639,485 @@ def web_downloader(url=None, folder_name=None):
 # Modulos propios
 # ---------------------------------------------------------------------------
 
-def whatsapp_osint(phone=None):
+WHATSAPP_NOTE = ("[i] Nota: WhatsApp no confirma públicamente si un número tiene cuenta sin sesión "
+                 "autenticada o API oficial/de terceros. Usa los enlaces de arriba para verificarlo "
+                 "manualmente.")
+
+
+def _http_get(url, timeout=12, max_bytes=2 * 1024 * 1024):
+    """
+    GET con la biblioteca estandar. Devuelve (status, texto_html).
+    Lanza urllib.error.URLError / OSError / ValueError si falla.
+    """
+    import urllib.request
+
+    req = urllib.request.Request(url, headers={
+        "User-Agent": HTTP_USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml",
+        "Accept-Language": "es,en;q=0.8",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = resp.read(max_bytes + 1)
+        status = getattr(resp, "status", None) or resp.getcode()
+        charset = "utf-8"
+        try:
+            charset = resp.headers.get_content_charset() or "utf-8"
+        except (AttributeError, LookupError):
+            charset = "utf-8"
+    if len(data) > max_bytes:
+        data = data[:max_bytes]
+    return status, data.decode(charset, errors="replace")
+
+
+def _clean_text(value, max_len=600):
+    """Quita caracteres de control y espacios repetidos de texto obtenido de la web."""
+    value = "".join(ch if ch.isprintable() or ch == " " else " " for ch in (value or ""))
+    value = " ".join(value.split())
+    if len(value) > max_len:
+        value = value[:max_len - 3] + "..."
+    return value
+
+
+def _wrap(text, width=54, indent="    "):
+    import textwrap
+    return textwrap.fill(text, width=width, initial_indent=indent, subsequent_indent=indent)
+
+
+# ---------------------------------------------------------------------------
+# WhatsApp OSINT
+# ---------------------------------------------------------------------------
+
+def _whatsapp_public_check(digits, timeout=10):
+    """
+    Consulta ligera de https://api.whatsapp.com/send?phone=<digits>.
+    Solo devuelve metadatos observables (codigo HTTP y titulo). Nunca indica si el
+    numero tiene cuenta: esa pagina responde igual para cualquier numero.
+    """
+    import urllib.error
+    from html.parser import HTMLParser
+
+    class _TitleParser(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.title = ""
+            self.og_title = ""
+            self._in_title = False
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "title":
+                self._in_title = True
+            elif tag == "meta":
+                a = dict(attrs)
+                if (a.get("property") or "").lower() == "og:title":
+                    self.og_title = a.get("content") or ""
+
+        def handle_endtag(self, tag):
+            if tag == "title":
+                self._in_title = False
+
+        def handle_data(self, data):
+            if self._in_title:
+                self.title += data
+
+    url = f"https://api.whatsapp.com/send?phone={digits}"
+    result = {"url": url, "status": None, "titulo": "", "error": ""}
+    try:
+        status, body = _http_get(url, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        result["status"] = e.code
+        result["error"] = f"HTTP {e.code}"
+        return result
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        reason = getattr(e, "reason", e)
+        result["error"] = _clean_text(str(reason) or e.__class__.__name__, 120)
+        return result
+    parser = _TitleParser()
+    try:
+        parser.feed(body)
+        parser.close()
+    except Exception:  # HTML malformado: se informa sin titulo
+        pass
+    result["status"] = status
+    result["titulo"] = _clean_text(parser.og_title or parser.title, 120)
+    return result
+
+
+def run_whatsapp(phone=None, check_web=True):
+    """
+    WhatsApp OSINT: datos verificables del numero (phonenumbers) y enlaces directos
+    wa.me / api.whatsapp.com para verificar manualmente. No afirma que el numero
+    tenga WhatsApp. Devuelve el dict del reporte o None si el numero no es valido.
+    """
     if phone is None:
-        phone = input("Telefono (+): ")
-    print("[!] En desarrollo / pendiente: la funcion de WhatsApp OSINT aun no esta implementada.")
-    return False
+        phone = input("Telefono (formato internacional, ej. +12025550123): ")
+    raw = (phone or "").strip()
+    if not raw:
+        print("[!] El numero de telefono no puede estar vacio.")
+        return None
+    if normalize_phone_arg(raw) is None:
+        print(f"[!] Numero no valido: '{_clean_text(raw, 60)}'.")
+        print("[i] Usa formato internacional con codigo de pais, por ejemplo: +12025550123")
+        return None
+
+    info = phone_lookup(raw, save=False)
+    if info is None:
+        return None
+    if not info["valido"]:
+        print("[!] No se generan enlaces de WhatsApp para un numero que no es valido.")
+        return None
+
+    digits = info["e164"].lstrip("+")
+    links = {
+        "wa.me": f"https://wa.me/{digits}",
+        "api": f"https://api.whatsapp.com/send?phone={digits}",
+    }
+
+    print("\n[+] WhatsApp OSINT")
+    print(f"    Numero E.164        : {info['e164']}")
+    print(f"    Formato internacional (solo digitos): {digits}")
+    print("\n[+] Enlaces para verificar manualmente (abre el enlace en tu telefono o navegador):")
+    print(f"    {links['wa.me']}")
+    print(f"    {links['api']}")
+
+    web = None
+    if check_web:
+        print("\n[*] Consultando la pagina publica de api.whatsapp.com (solo metadatos)...", flush=True)
+        web = _whatsapp_public_check(digits)
+        if web["error"] and web["status"] is None:
+            print(f"[i] No se pudo consultar api.whatsapp.com: {web['error']}")
+        else:
+            print(f"    Codigo HTTP : {web['status']}")
+            print(f"    Titulo      : {web['titulo'] or '(sin titulo)'}")
+            if web["error"]:
+                print(f"[i] La pagina respondio con error: {web['error']}")
+        print("[i] Esta pagina responde igual para cualquier numero; no indica si tiene WhatsApp.")
+
+    print("\n[i] Estado de la cuenta de WhatsApp: NO VERIFICADO.")
+    print(WHATSAPP_NOTE)
+
+    lines = [
+        "WhatsApp OSINT - CazadorRecon v" + VERSION,
+        f"Fecha: {datetime.now().isoformat(timespec='seconds')}",
+        f"Entrada: {info['entrada']}",
+        f"Numero: {info['numero']}",
+        f"E.164: {info['e164']}",
+        f"Internacional (solo digitos): {digits}",
+        f"Numero valido: {'Si' if info['valido'] else 'No'}",
+        f"Pais/Region: {info['pais_region']}",
+        f"Ubicacion: {info['ubicacion']}",
+        f"Operador: {info['operador']}",
+        f"Tipo de linea: {info['tipo']}",
+        f"Zona horaria: {info['zonas_horarias']}",
+        "",
+        "Enlaces para verificar manualmente:",
+        f"  {links['wa.me']}",
+        f"  {links['api']}",
+    ]
+    if web is not None:
+        lines.append("")
+        lines.append("Consulta publica de api.whatsapp.com (solo metadatos):")
+        if web["error"] and web["status"] is None:
+            lines.append(f"  Error de red: {web['error']}")
+        else:
+            lines.append(f"  Codigo HTTP: {web['status']}")
+            lines.append(f"  Titulo: {web['titulo'] or '(sin titulo)'}")
+            if web["error"]:
+                lines.append(f"  Error: {web['error']}")
+    lines += [
+        "",
+        "Estado de la cuenta de WhatsApp: NO VERIFICADO.",
+        WHATSAPP_NOTE.replace("[i] ", "", 1),
+        "",
+    ]
+    path = save_text("whatsapp", f"{sanitize_filename(digits, 'telefono')}_{timestamp()}.txt", "\n".join(lines))
+    print(f"[+] Reporte guardado en: {path}")
+    return {"info": info, "digitos": digits, "enlaces": links, "web": web, "archivo": str(path)}
+
+
+def whatsapp_osint(phone=None):
+    """Opcion 4 del menu. Devuelve True si se genero el reporte."""
+    return run_whatsapp(phone) is not None
+
+
+# ---------------------------------------------------------------------------
+# Telegram OSINT
+# ---------------------------------------------------------------------------
+
+TELEGRAM_USERNAME_RE = re.compile(r"[A-Za-z0-9_]{4,32}")
+_TELEGRAM_URL_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/(?:s/)?@?([^/?#\s]+)/?(?:[?#]\S*)?",
+    re.IGNORECASE,
+)
+
+
+def normalize_telegram_username(value):
+    """
+    Acepta 'usuario', '@usuario', 't.me/usuario' o 'https://t.me/usuario'.
+    Devuelve el username si cumple ^[A-Za-z0-9_]{4,32}$, o None.
+    """
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    m = _TELEGRAM_URL_RE.fullmatch(raw)
+    if m:
+        name = m.group(1)
+    elif "://" in raw or "/" in raw or raw.lower().startswith(("t.me", "telegram.me")):
+        return None
+    else:
+        name = raw[1:] if raw.startswith("@") else raw
+    if not TELEGRAM_USERNAME_RE.fullmatch(name):
+        return None
+    return name
+
+
+def _make_telegram_parser():
+    from html.parser import HTMLParser
+
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+    BLOCKS = ("tgme_page_title", "tgme_page_description", "tgme_page_extra", "tgme_page_context_link")
+
+    class TelegramPageParser(HTMLParser):
+        """Extrae metadatos og:* y los bloques tgme_page_* de una pagina t.me."""
+
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.meta = {}
+            self.blocks = {name: [] for name in BLOCKS}
+            self.actions = []
+            self.has_photo = False
+            self._stack = []  # [(tag, clave_de_captura o None)]
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            classes = (a.get("class") or "").split()
+            if tag == "meta":
+                prop = (a.get("property") or a.get("name") or "").lower()
+                if prop in ("og:title", "og:description", "og:image") and prop not in self.meta:
+                    self.meta[prop] = a.get("content") or ""
+            if "tgme_page_photo_image" in classes:
+                self.has_photo = True
+            if tag == "br":
+                self.handle_data(" ")
+            if tag in VOID:
+                return
+            key = None
+            for name in BLOCKS:
+                if name in classes:
+                    key = name
+                    break
+            if key is None and ("tgme_action_button_new" in classes or "tgme_action_button" in classes):
+                key = "action"
+            if key is not None:
+                if key == "action":
+                    self.actions.append([])
+                else:
+                    self.blocks[key].append([])
+            self._stack.append((tag, key))
+
+        def handle_startendtag(self, tag, attrs):
+            self.handle_starttag(tag, attrs)
+            if tag not in VOID:
+                self.handle_endtag(tag)
+
+        def handle_endtag(self, tag):
+            for i in range(len(self._stack) - 1, -1, -1):
+                if self._stack[i][0] == tag:
+                    del self._stack[i:]
+                    return
+
+        def handle_data(self, data):
+            for _, key in reversed(self._stack):
+                if key is None:
+                    continue
+                if key == "action":
+                    if self.actions:
+                        self.actions[-1].append(data)
+                elif self.blocks[key]:
+                    self.blocks[key][-1].append(data)
+                break
+
+    return TelegramPageParser()
+
+
+def parse_telegram_page(html_text, username=""):
+    """
+    Analiza el HTML de https://t.me/<username> y devuelve un dict con los datos
+    publicos y una clasificacion honesta (existe / tipo aproximado).
+    """
+    parser = _make_telegram_parser()
+    try:
+        parser.feed(html_text or "")
+        parser.close()
+    except Exception:
+        pass
+
+    def joined(parts_list):
+        return [_clean_text("".join(p)) for p in parts_list]
+
+    og_title = _clean_text(parser.meta.get("og:title", ""))
+    og_description = _clean_text(parser.meta.get("og:description", ""))
+    og_image = _clean_text(parser.meta.get("og:image", ""), 400)
+    titles = [t for t in joined(parser.blocks["tgme_page_title"]) if t]
+    descriptions = [t for t in joined(parser.blocks["tgme_page_description"]) if t]
+    extras = [t for t in joined(parser.blocks["tgme_page_extra"]) if t]
+    context = [t for t in joined(parser.blocks["tgme_page_context_link"]) if t]
+    actions = [t for t in joined(parser.actions) if t]
+
+    title = titles[0] if titles else ""
+    verified = "✔" in title
+    title = _clean_text(title.replace("✔", ""))
+    description = descriptions[0] if descriptions else ""
+
+    generic_title = og_title.lower().startswith("telegram: contact @") or \
+        og_title.lower().startswith("telegram: view @") or \
+        og_title.lower().startswith("telegram: join ")
+    generic_desc = bool(re.search(r"if you have telegram,? you can contact @", description, re.I))
+
+    exists = bool(title) and not generic_desc
+    if not title and generic_title:
+        exists = False
+
+    extra_text = " | ".join(extras)
+    low = extra_text.lower()
+    tipo = "desconocido"
+    miembros = ""
+    if exists:
+        if "subscriber" in low:
+            tipo = "canal"
+        elif "member" in low:
+            tipo = "grupo"
+        elif "monthly users" in low or "start bot" in " ".join(actions).lower() or \
+                (username and username.lower().endswith("bot")):
+            tipo = "bot"
+        elif any(e.startswith("@") for e in extras) or "send message" in " ".join(actions).lower():
+            tipo = "usuario"
+        else:
+            tipo = "perfil publico (tipo no determinado)"
+        counts = [e for e in extras if re.search(r"\d", e) and not e.startswith("@")]
+        miembros = "; ".join(counts)
+
+    # Descripcion generica de Telegram no aporta informacion propia.
+    generic_profile_desc = bool(re.fullmatch(
+        r"You can (contact|view and join) @\S+ right away\.", og_description or "", re.I))
+
+    image = og_image
+    image_default = "telegram.org/img/t_logo" in og_image
+
+    return {
+        "existe": exists,
+        "tipo": tipo,
+        "nombre": title or ("" if not exists else og_title),
+        "descripcion": description if exists else "",
+        "og_title": og_title,
+        "og_description": "" if generic_profile_desc else og_description,
+        "og_image": image,
+        "imagen_generica": image_default,
+        "extra": extra_text,
+        "miembros": miembros,
+        "verificado": verified,
+        "acciones": actions,
+        "contexto": context,
+        "tiene_foto": parser.has_photo,
+    }
+
+
+def run_telegram(username=None):
+    """
+    Telegram OSINT: consulta la pagina publica https://t.me/<username> con la
+    biblioteca estandar y guarda un reporte en results/telegram/.
+    Devuelve el dict del reporte, o None si el usuario no es valido o falla la consulta.
+    """
+    import urllib.error
+
+    if username is None:
+        username = input("Usuario Telegram (@usuario, usuario o https://t.me/usuario): ")
+    name = normalize_telegram_username(username)
+    if name is None:
+        print(f"[!] Usuario de Telegram no valido: '{_clean_text(username, 60)}'.")
+        print("[i] Usa 4-32 caracteres: letras, numeros y guion bajo. Ejemplos: @telegram, telegram, https://t.me/telegram")
+        return None
+
+    url = f"https://t.me/{name}"
+    print(f"\n[+] Consultando Telegram: {url}", flush=True)
+    try:
+        status, body = _http_get(url)
+    except urllib.error.HTTPError as e:
+        print(f"[!] Telegram respondio con error HTTP {e.code} para @{name}.")
+        return None
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        reason = getattr(e, "reason", e)
+        print(f"[!] No se pudo conectar con t.me: {_clean_text(str(reason) or e.__class__.__name__, 120)}")
+        print("[i] Revisa tu conexion a internet e intentalo de nuevo.")
+        return None
+
+    data = parse_telegram_page(body, name)
+    data["username"] = name
+    data["url"] = url
+    data["http_status"] = status
+
+    print("\n[+] Telegram OSINT")
+    print(f"    Usuario     : @{name}")
+    if data["existe"]:
+        print("    Estado      : Perfil publico encontrado en t.me")
+        print(f"    Tipo aprox. : {data['tipo']}")
+        print(f"    Nombre      : {data['nombre'] or '(sin nombre)'}" + (" (verificado ✔)" if data["verificado"] else ""))
+        desc = data["descripcion"] or data["og_description"]
+        if desc:
+            print("    Descripcion :")
+            print(_wrap(desc, width=72, indent="        "))
+        else:
+            print("    Descripcion : (sin descripcion publica)")
+        if data["extra"]:
+            print(f"    Detalle     : {data['extra']}")
+        if data["miembros"]:
+            print(f"    Miembros    : {data['miembros']}")
+    else:
+        print("    Estado      : No encontrado o sin perfil publico")
+        print("    [i] t.me muestra la pagina generica 'Telegram: Contact @...'. El usuario puede")
+        print("        no existir, estar sin reclamar o no tener pagina publica.")
+    print(f"    URL         : {url}")
+    if data["og_image"] and data["existe"] and not data["imagen_generica"]:
+        print(f"    Imagen      : {data['og_image']}")
+    elif data["existe"]:
+        print("    Imagen      : (sin foto de perfil publica)")
+
+    lines = [
+        "Telegram OSINT - CazadorRecon v" + VERSION,
+        f"Fecha: {datetime.now().isoformat(timespec='seconds')}",
+        f"Usuario: @{name}",
+        f"URL: {url}",
+        f"Codigo HTTP: {status}",
+    ]
+    if data["existe"]:
+        lines += [
+            "Estado: Perfil publico encontrado en t.me",
+            f"Tipo aproximado: {data['tipo']}",
+            f"Nombre: {data['nombre'] or '(sin nombre)'}",
+            f"Verificado: {'Si' if data['verificado'] else 'No'}",
+            f"Descripcion: {data['descripcion'] or data['og_description'] or '(sin descripcion publica)'}",
+            f"Detalle: {data['extra'] or '-'}",
+            f"Miembros/suscriptores: {data['miembros'] or '-'}",
+            f"Imagen: {data['og_image'] if data['og_image'] and not data['imagen_generica'] else '(sin foto de perfil publica)'}",
+        ]
+    else:
+        lines += [
+            "Estado: No encontrado o sin perfil publico",
+            "Nota: t.me muestra la pagina generica 'Telegram: Contact @...'. El usuario puede "
+            "no existir, estar sin reclamar o no tener pagina publica.",
+        ]
+    lines += [
+        f"og:title: {data['og_title'] or '-'}",
+        "",
+    ]
+    path = save_text("telegram", f"{sanitize_filename(name, 'telegram')}_{timestamp()}.txt", "\n".join(lines))
+    data["archivo"] = str(path)
+    print(f"[+] Reporte guardado en: {path}")
+    return data
 
 
 def telegram_osint(user=None):
-    if user is None:
-        user = input("Usuario Telegram: ")
-    print("[!] En desarrollo / pendiente: la funcion de Telegram OSINT aun no esta implementada.")
-    return False
+    """Opcion 5 del menu. Devuelve True si se genero el reporte."""
+    return run_telegram(user) is not None
 
 
 def tiktok_osint(username=None):
@@ -806,6 +1275,73 @@ def run_phoneinfoga(phone=None):
 
 
 # ---------------------------------------------------------------------------
+# Animacion de inicio: el cazador le dispara a un ave (ASCII, <= 58 columnas)
+# ---------------------------------------------------------------------------
+
+ANIMATION_MAX_WIDTH = 58
+ANIMATION_FRAME_DELAY = 0.18   # 12 cuadros x 0.18 s ~= 2.2 s
+ANIMATION_FINAL_PAUSE = 0.6
+
+HUNTER_ANIMATION_FRAMES = (
+    '                                               \\ __ /\n                                                (o)<\n                                                 /\\\n\n    __\n   /__\\\n  (o  o)\n   \\__/\n    ||/\\=\n   /||\\\n    ||\n________________________________________________________',
+    '\n                                            __\n                                          <(o)\n                                           /  \\\n    __\n   /__\\\n  (o  o)\n   \\__/\n    ||/\\=\n   /||\\\n    ||\n________________________________________________________',
+    '                                     \\ __ /\n                                      (o)<\n                                       /\\\n\n    __   /\n   /__\\ /\n  (o  o)/\n   \\__//\n    ||/\n   /||\\\n    ||\n________________________________________________________',
+    '\n                                   __\n                                 <(o)\n                                  /  \\\n    __\n   /__\\\n  (o  o)____/\n   \\__/\n    ||\n   /||\\\n    ||\n________________________________________________________',
+    '                              \\ __ /\n                               (o)<\n              * BANG!           /\\\n\n    __\n   /__\\\n  (o  o)____/\n   \\__/\n    ||\n   /||\\\n    ||\n________________________________________________________',
+    '                                __\n                              <(o)\n                 - -           /  \\\n\n    __\n   /__\\\n  (o  o)____/\n   \\__/\n    ||\n   /||\\\n    ||\n________________________________________________________',
+    '                              \\ __ /\n                      - - -    (o)<\n                                /\\\n\n    __\n   /__\\\n  (o  o)____/\n   \\__/\n    ||\n   /||\\\n    ||\n________________________________________________________',
+    "                           *  \\    / '\n                        POW!   (xx)\n                               /  \\  . '\n\n    __\n   /__\\\n  (o  o)____/\n   \\__/\n    ||\n   /||\\\n    ||\n________________________________________________________",
+    "\n                            *  .  '   *\n\n                                 \\  /\n    __                           (xx) '\n   /__\\                           ][\n  (o  o)____/\n   \\__/\n    ||\n   /||\\\n    ||\n________________________________________________________",
+    "\n\n\n\n    __   /                       .  '\n   /__\\ /\n  (o  o)/                           \\  /\n   \\__//                            (xx)\n    ||/                              ][\n   /||\\\n    ||\n________________________________________________________",
+    "\n\n\n\n    __\n   /__\\\n  (o  o)\n   \\__/                                 ' .\n    ||/\\=                             \\  /\n   /||\\                               (xx)\n    ||                             *   ][\n________________________________________________________",
+    "\n\n    =========================================\n      ____                                _\n     / ___|__ _ ______ _  __| | ___  _ __\n    | |   / _` |_  / _` |/ _` |/ _ \\| '__|\n    | |__| (_| |/ / (_| | (_| | (_) | |\n     \\____\\__,_/___\\__,_|\\__,_|\\___/|_|\n\n      C a z a d o r R e c o n   v21.0\n    =========================================\n      OSINT para Termux y Linux",
+)
+
+
+def hunter_animation_frames():
+    """Devuelve la lista de cuadros (texto multilinea) de la animacion."""
+    return list(HUNTER_ANIMATION_FRAMES)
+
+
+def play_hunter_animation(delay=ANIMATION_FRAME_DELAY, stream=None):
+    """
+    Muestra la animacion del cazador disparandole a un ave, redibujando con ANSI.
+    Ctrl+C la salta limpiamente. Devuelve True si se reprodujo completa, False si se salto.
+    """
+    import time
+
+    stream = stream or sys.stdout
+    frames = hunter_animation_frames()
+    try:
+        for i, frame in enumerate(frames):
+            stream.write("\033[H\033[2J")
+            stream.write(frame + "\n")
+            stream.flush()
+            last = i == len(frames) - 1
+            time.sleep(ANIMATION_FINAL_PAUSE if last else delay)
+    except KeyboardInterrupt:
+        try:
+            stream.write("\033[H\033[2J")
+            stream.flush()
+        except (OSError, ValueError):
+            pass
+        return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def should_play_animation(no_anim=False):
+    """Solo en terminal interactiva (stdin y stdout son TTY) y sin --no-anim."""
+    if no_anim:
+        return False
+    try:
+        return bool(sys.stdout.isatty() and sys.stdin.isatty())
+    except (AttributeError, ValueError):
+        return False
+
+
+# ---------------------------------------------------------------------------
 # Menu interactivo
 # ---------------------------------------------------------------------------
 
@@ -880,6 +1416,14 @@ def build_parser():
                         help="muestra informacion de un telefono (formato internacional, ej. +12025550123)")
     parser.add_argument("--phoneinfoga", metavar="NUMERO",
                         help="escanea un telefono con PhoneInfoga (se instala solo si falta)")
+    parser.add_argument("--telegram", metavar="USUARIO",
+                        help="Telegram OSINT: consulta el perfil publico t.me/<usuario>")
+    parser.add_argument("--whatsapp", metavar="NUMERO",
+                        help="WhatsApp OSINT: datos del numero y enlaces wa.me para verificar manualmente")
+    parser.add_argument("--no-anim", action="store_true",
+                        help="no muestra la animacion de inicio del menu interactivo")
+    parser.add_argument("--anim", action="store_true",
+                        help="muestra la animacion de inicio una vez y sale")
     return parser
 
 
@@ -894,11 +1438,20 @@ def main(argv=None):
     global AUTO_INSTALL
     AUTO_INSTALL = not args.no_auto_install
     try:
+        if args.anim:
+            play_hunter_animation()
+            return 0
+        if args.telegram is not None:
+            return 0 if run_telegram(args.telegram) else 1
+        if args.whatsapp is not None:
+            return 0 if run_whatsapp(args.whatsapp) else 1
         if args.phoneinfoga is not None:
             return 0 if run_phoneinfoga(args.phoneinfoga) else 1
         if args.phone is not None:
             return 0 if phone_lookup(args.phone) is not None else 1
         # Sin opciones o con --menu: menu interactivo
+        if should_play_animation(args.no_anim):
+            play_hunter_animation()
         return text_menu()
     except (EOFError, KeyboardInterrupt):
         print("\nFinalizado.")

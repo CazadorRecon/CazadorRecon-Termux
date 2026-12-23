@@ -65,6 +65,10 @@ python cazadorrecon.py            # abre el menu interactivo
 python cazadorrecon.py --menu     # abre el menu interactivo
 python cazadorrecon.py --phone +12025550123   # info de un telefono sin abrir el menu
 python cazadorrecon.py --phoneinfoga +12025550123   # escaneo con PhoneInfoga
+python cazadorrecon.py --telegram telegram          # Telegram OSINT (usuario, @usuario o https://t.me/usuario)
+python cazadorrecon.py --whatsapp +12025550123      # WhatsApp OSINT (datos del numero y enlaces wa.me)
+python cazadorrecon.py --anim                       # muestra la animacion de inicio una vez y sale
+python cazadorrecon.py --no-anim                    # abre el menu sin la animacion de inicio
 python cazadorrecon.py --version
 python cazadorrecon.py --help
 python cazadorrecon.py --no-auto-install   # no instala herramientas faltantes automaticamente
@@ -79,8 +83,8 @@ En el menu interactivo, `Ctrl+C` o el fin de la entrada (EOF) cierran el program
 | 1 | Sherlock | Se instala solo si falta (`sherlock`) | `results/sherlock/` |
 | 2 | Maigret | Se instala solo si falta (`maigret`) | `results/maigret/` |
 | 3 | Holehe (email) | Se instala solo si falta (`holehe`) | `results/holehe/` |
-| 4 | WhatsApp OSINT | En desarrollo / pendiente | - |
-| 5 | Telegram OSINT | En desarrollo / pendiente | - |
+| 4 | WhatsApp OSINT | Implementado (`phonenumbers` + enlaces `wa.me`; no confirma si el numero tiene cuenta) | `results/whatsapp/` |
+| 5 | Telegram OSINT | Implementado (perfil publico `t.me/<usuario>`, solo biblioteca estandar) | `results/telegram/` |
 | 6 | TikTok OSINT | Genera y guarda la URL del perfil | `results/tiktok/` |
 | 7 | Web Downloader (HTTrack) | Se instala solo si falta (`httrack`) | `results/websites/` |
 | 8 | Info de Telefono | Integrado (`phonenumbers`, se instala solo si falta) | `results/phone/` |
@@ -112,6 +116,23 @@ PhoneInfoga (v2) escanea un numero con `phoneinfoga scan -n <numero>`. Sin clave
 Requieren claves de API en variables de entorno / `.env`: `numverify` (`NUMVERIFY_API_KEY`) y `googlecse` (`GOOGLECSE_CX`, `GOOGLE_API_KEY`). Sin ellas simplemente no aparecen en los resultados.
 
 Termux: los binarios publicados para Linux estan enlazados estaticamente (no dependen de glibc), pero no se probo en un Android real. Si el binario no se ejecuta, una alternativa es `pkg install golang && go install github.com/sundowndev/phoneinfoga/v2@latest`.
+
+## Animacion de inicio
+
+Al abrir el menu interactivo (`python cazadorrecon.py` o `--menu`) se muestra una animacion ASCII de un cazador que apunta y le dispara a un ave, y al final aparece el banner `CazadorRecon v21.0`. Dura unos 2 segundos, tiene 12 cuadros y mide como maximo 56 columnas, para que se vea bien en Termux.
+
+- Solo se reproduce si la entrada y la salida son una terminal interactiva.
+- `Ctrl+C` durante la animacion la salta y abre el menu.
+- `--no-anim` la desactiva; `--anim` la muestra una vez y sale.
+- No se muestra con `--help`, `--version` ni con los flags directos (`--phone`, `--phoneinfoga`, `--telegram`, `--whatsapp`), ni cuando la salida se redirige o se usa en tuberias.
+
+## Telegram OSINT (opcion 5)
+
+Acepta `usuario`, `@usuario` o `https://t.me/usuario` (4-32 caracteres: letras, numeros y guion bajo). Consulta la pagina publica `https://t.me/<usuario>` con la biblioteca estandar de Python (no necesita instalar nada) y muestra estado, tipo aproximado (canal, grupo, bot o usuario), nombre, descripcion, suscriptores/miembros, URL e imagen. Si `t.me` muestra la pagina generica "Telegram: Contact @...", se informa "No encontrado o sin perfil publico": el usuario puede no existir, estar sin reclamar o no tener pagina publica. El reporte se guarda en `results/telegram/`.
+
+## WhatsApp OSINT (opcion 4)
+
+Valida el numero con `phonenumbers` (se instala solo si falta) y muestra E.164, formato internacional en digitos, pais/region, ubicacion, operadora, tipo de linea, validez y zona horaria. Genera los enlaces `https://wa.me/<digitos>` y `https://api.whatsapp.com/send?phone=<digitos>` para verificarlo manualmente, y consulta la pagina publica de `api.whatsapp.com` solo para mostrar su codigo HTTP y titulo. Esa pagina responde igual para cualquier numero, por eso el estado siempre aparece como **NO VERIFICADO**: WhatsApp no confirma publicamente si un numero tiene cuenta sin sesion autenticada o API oficial/de terceros. El reporte se guarda en `results/whatsapp/`.
 
 ## Otras herramientas recomendadas
 
