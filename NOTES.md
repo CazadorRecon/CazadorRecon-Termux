@@ -33,6 +33,21 @@ Documento de mantenimiento de `cazadorrecon.py`.
 - `tests/test_cazadorrecon.py`: suite con `unittest` + `unittest.mock`.
 - `NOTES.md`: este documento.
 
+## Instalacion automatica bajo demanda (actualizacion posterior)
+
+Agregada despues de que el usuario probo la version anterior y noto que habia que instalar cada herramienta a mano.
+
+- **Busqueda de ejecutables (`find_tool`):** busca en el PATH, junto al interprete actual (`Path(sys.executable).parent`, y `Scripts/` en Windows) y en `./.venv/bin` del proyecto. Asi encuentra `sherlock`, `maigret` y `holehe` instalados en `.venv/bin` aunque se ejecute `.venv/bin/python cazadorrecon.py` sin activar el entorno. `find_binary` se mantiene como alias.
+- **`ensure_tool`:** si falta `sherlock`, `maigret`, `holehe` o `httrack` al elegir la opcion, muestra `[*] Instalando dependencias para '<tool>'...`, instala sin shell con `subprocess.run([...], check=False)` y vuelve a comprobar con `find_tool`. Si aparece, muestra `[OK] '<tool>' instalado correctamente.` y ejecuta la opcion.
+  - sherlock -> `pip install sherlock-project`; maigret -> `pip install maigret`; holehe -> `pip install holehe` (con el pip del entorno adecuado, ver abajo).
+  - httrack -> Termux `pkg install -y httrack`; Debian/Ubuntu `apt-get install -y httrack` (root) o `sudo -n apt-get install -y httrack`; macOS `brew install httrack`. `sudo -n` evita quedarse esperando una contrasena.
+- **`ensure_python_package`:** Info de Telefono instala `phonenumbers` con pip si falla el import y reintenta una vez.
+- **Fallos:** si la instalacion falla o el ejecutable sigue sin aparecer, se muestra `[!] No se pudo instalar ...` con el comando manual y se vuelve al menu. Nunca se imprime `[OK]` en ese caso. Una instalacion fallida no se reintenta en la misma ejecucion.
+- **Uso sin `pip install` previo:** `cazadorrecon.py` solo importa modulos de la biblioteca estandar en el nivel superior; `requests` y `phonenumbers` se importan de forma diferida. Asi `git clone ... && python cazadorrecon.py` abre el menu aunque no haya ningun paquete instalado.
+- **Entorno para pip (`get_pip_python`):** si el Python actual tiene pip y no es un Python de sistema "externally managed" (PEP 668), instala ahi. Si no (p. ej. Debian/Ubuntu con `python3` sin pip), crea `./.venv` junto al script con `python -m venv` e instala ahi; `add_project_venv_to_path` agrega su `site-packages` para poder importar `phonenumbers`, y `find_tool` busca los ejecutables en `./.venv/bin`. Se comprobo en una copia limpia con el `python3` del sistema (sin pip): se creo `.venv` y se instalaron phonenumbers, sherlock, maigret y holehe automaticamente.
+- **`--no-auto-install`:** desactiva la instalacion automatica y solo muestra las instrucciones manuales.
+- Se mantienen las garantias anteriores: sin `shell=True`, sin inyeccion de comandos, salida limpia con EOF/Ctrl-C, `[OK]` solo con codigo 0, resultados en `results/...` y el manejo especial de holehe (sin `-C`).
+
 ## Cambio de numeracion del menu
 
 | Antes | Ahora |
@@ -49,7 +64,9 @@ Documento de mantenimiento de `cazadorrecon.py`.
 
 ## Limitaciones conocidas
 - WhatsApp OSINT y Telegram OSINT siguen siendo marcadores de posicion (pendientes).
-- Sherlock, Maigret, Holehe y HTTrack son programas externos: deben instalarse por separado y estar en el PATH (o en el mismo directorio que el interprete de Python).
+- Sherlock, Maigret, Holehe y HTTrack son programas externos: ahora se instalan solos bajo demanda, pero la instalacion necesita internet y, para HTTrack en Linux, permisos de administrador (root o sudo sin contrasena). En Termux, `pkg` no requiere root.
+- La instalacion automatica de HTTrack no se probo en Termux ni macOS.
+- Crear `./.venv` requiere el modulo `venv` (`python3-venv` en Debian/Ubuntu). No se probo en un Termux real.
 - TikTok solo genera la URL del perfil; no consulta datos del perfil.
 - Info de Telefono necesita el formato internacional con `+` y codigo de pais (ej. `+12025550123`). Sin `+` se muestra "Numero no valido".
 - La ubicacion y el operador provienen de los metadatos de `phonenumbers`; pueden estar vacios o desactualizados (sobre todo para moviles con portabilidad).

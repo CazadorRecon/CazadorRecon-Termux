@@ -32,8 +32,13 @@ class BaseCase(unittest.TestCase):
         self.results = Path(self._tmp.name) / "results"
         self._patch = mock.patch.object(cz, "RESULT_DIR", self.results)
         self._patch.start()
+        self._saved_auto = cz.AUTO_INSTALL
+        cz.AUTO_INSTALL = True
+        cz._INSTALL_FAILED.clear()
 
     def tearDown(self):
+        cz.AUTO_INSTALL = self._saved_auto
+        cz._INSTALL_FAILED.clear()
         self._patch.stop()
         self._tmp.cleanup()
 
@@ -172,8 +177,9 @@ class TestExternalTools(BaseCase):
         ]
         for name, call in cases:
             with self.subTest(tool=name), \
+                 mock.patch.object(cz, "AUTO_INSTALL", False), \
                  mock.patch.object(cz.shutil, "which", return_value=None), \
-                 mock.patch.object(cz, "find_binary", return_value=None), \
+                 mock.patch.object(cz, "find_tool", return_value=None), \
                  mock.patch.object(cz.subprocess, "run") as run:
                 ok, out = self.capture(call)
                 self.assertFalse(ok)
@@ -185,6 +191,7 @@ class TestExternalTools(BaseCase):
 
     def test_find_binary_none(self):
         with mock.patch.object(cz.shutil, "which", return_value=None), \
+             mock.patch.object(cz, "PROJECT_VENV", Path("/ruta/inexistente/.venv")), \
              mock.patch.object(cz.sys, "executable", "/ruta/inexistente/python"):
             self.assertIsNone(cz.find_binary("sherlock"))
 
@@ -197,7 +204,7 @@ class TestExternalTools(BaseCase):
         ]
         for name, call in cases:
             with self.subTest(tool=name), \
-                 mock.patch.object(cz, "find_binary", return_value=f"/usr/bin/{name}"), \
+                 mock.patch.object(cz, "find_tool", return_value=f"/usr/bin/{name}"), \
                  mock.patch.object(cz.subprocess, "run",
                                    return_value=subprocess.CompletedProcess([], 1)) as run:
                 ok, out = self.capture(call)
@@ -209,7 +216,7 @@ class TestExternalTools(BaseCase):
                 self.assertFalse(run.call_args.kwargs.get("shell", False))
 
     def test_success_reports_ok_and_uses_results_dir(self):
-        with mock.patch.object(cz, "find_binary", return_value="/usr/bin/sherlock"), \
+        with mock.patch.object(cz, "find_tool", return_value="/usr/bin/sherlock"), \
              mock.patch.object(cz.subprocess, "run",
                                return_value=subprocess.CompletedProcess([], 0)) as run:
             ok, out = self.capture(cz.username_search, "sherlock", "usuario; rm -rf /")
@@ -221,7 +228,7 @@ class TestExternalTools(BaseCase):
         self.assertTrue((self.results / "sherlock").is_dir())
 
     def test_maigret_output_dir(self):
-        with mock.patch.object(cz, "find_binary", return_value="/usr/bin/maigret"), \
+        with mock.patch.object(cz, "find_tool", return_value="/usr/bin/maigret"), \
              mock.patch.object(cz.subprocess, "run",
                                return_value=subprocess.CompletedProcess([], 0)) as run:
             ok, _ = self.capture(cz.username_search, "maigret", "usuario")
@@ -230,7 +237,7 @@ class TestExternalTools(BaseCase):
 
     def test_holehe_runs_in_results_dir_and_saves(self):
         completed = subprocess.CompletedProcess([], 0, stdout="[+] example.com\n", stderr="")
-        with mock.patch.object(cz, "find_binary", return_value="/usr/bin/holehe"), \
+        with mock.patch.object(cz, "find_tool", return_value="/usr/bin/holehe"), \
              mock.patch.object(cz.subprocess, "run", return_value=completed) as run:
             ok, out = self.capture(cz.holehe_lookup, "user@example.com")
         self.assertTrue(ok)
@@ -244,7 +251,7 @@ class TestExternalTools(BaseCase):
 
     def test_holehe_failure_not_saved(self):
         completed = subprocess.CompletedProcess([], 2, stdout="", stderr="boom")
-        with mock.patch.object(cz, "find_binary", return_value="/usr/bin/holehe"), \
+        with mock.patch.object(cz, "find_tool", return_value="/usr/bin/holehe"), \
              mock.patch.object(cz.subprocess, "run", return_value=completed):
             ok, out = self.capture(cz.holehe_lookup, "user@example.com")
         self.assertFalse(ok)
@@ -258,7 +265,7 @@ class TestExternalTools(BaseCase):
         run.assert_not_called()
 
     def test_httrack_success_and_folder_sanitized(self):
-        with mock.patch.object(cz, "find_binary", return_value="/usr/bin/httrack"), \
+        with mock.patch.object(cz, "find_tool", return_value="/usr/bin/httrack"), \
              mock.patch.object(cz.subprocess, "run",
                                return_value=subprocess.CompletedProcess([], 0)) as run:
             ok, out = self.capture(cz.web_downloader, "example.com", "../../fuera")
@@ -317,6 +324,405 @@ class TestNoImportSideEffects(unittest.TestCase):
                            env=dict(env, PYTHONPATH=str(REPO_DIR)), capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(os.listdir(tmp), [])
+
+
+class TestFindTool(BaseCase):
+    def _fake_exe_dir(self, name):
+        d = Path(self._tmp.name) / "venv" / "bin"
+        d.mkdir(parents=True)
+        exe = d / name
+        exe.write_text("#!/bin/sh\n", encoding="utf-8")
+        exe.chmod(0o755)
+        return d
+
+    def test_finds_binary_next_to_sys_executable(self):
+        d = self._fake_exe_dir("sherlock")
+        with mock.patch.object(cz.shutil, "which", return_value=None), \
+             mock.patch.object(cz.sys, "executable", str(d / "python")):
+            self.assertEqual(cz.find_tool("sherlock"), str(d / "sherlock"))
+            self.assertEqual(cz.find_binary("sherlock"), str(d / "sherlock"))
+            self.assertIsNone(cz.find_tool("no_existe_xyz"))
+
+    def test_prefers_path(self):
+        with mock.patch.object(cz.shutil, "which", return_value="/usr/bin/maigret"):
+            self.assertEqual(cz.find_tool("maigret"), "/usr/bin/maigret")
+
+    def test_real_venv_tools_found_without_activation(self):
+        # Lanzado como .venv/bin/python, sin activar el venv: PATH no incluye .venv/bin.
+        venv_bin = REPO_DIR / ".venv" / "bin"
+        if not venv_bin.is_dir():
+            self.skipTest("sin .venv")
+        env_path = os.pathsep.join(p for p in os.environ.get("PATH", "").split(os.pathsep)
+                                   if Path(p or ".").resolve() != venv_bin.resolve())
+        code = ("import cazadorrecon as cz, json; "
+                "print(json.dumps({t: cz.find_tool(t) for t in ['sherlock','maigret','holehe','httrack']}))")
+        p = subprocess.run([str(venv_bin / "python"), "-c", code], cwd=REPO_DIR,
+                           env=dict(os.environ, PATH=env_path), capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        import json
+        found = json.loads(p.stdout)
+        for tool in ("sherlock", "maigret", "holehe"):
+            if (venv_bin / tool).exists():
+                self.assertEqual(found[tool], str(venv_bin / tool))
+
+
+def _pip_install_calls(run):
+    return [c for c in run.call_args_list if len(c.args) and "pip" in c.args[0]]
+
+
+class TestAutoInstall(BaseCase):
+    CASES = [
+        ("sherlock", lambda: cz.username_search("sherlock", "usuario")),
+        ("maigret", lambda: cz.username_search("maigret", "usuario")),
+        ("holehe", lambda: cz.holehe_lookup("user@example.com")),
+        ("httrack", lambda: cz.web_downloader("example.com", "sitio")),
+    ]
+
+    def test_auto_install_success_then_runs(self):
+        for name, call in self.CASES:
+            state = {"installed": False}
+            calls = []
+
+            def fake_find(tool, _n=name, _s=state):
+                return f"/fake/bin/{tool}" if (tool == _n and _s["installed"]) else None
+
+            def fake_run(cmd, *a, _s=state, _calls=calls, **k):
+                _calls.append(cmd)
+                if "install" in cmd:
+                    _s["installed"] = True
+                    return subprocess.CompletedProcess(cmd, 0)
+                return subprocess.CompletedProcess(cmd, 0, stdout="salida\n", stderr="")
+
+            with self.subTest(tool=name), \
+                 mock.patch.object(cz, "AUTO_INSTALL", True), \
+                 mock.patch.object(cz, "find_tool", side_effect=fake_find), \
+                 mock.patch.object(cz, "httrack_install_command",
+                                   return_value=["sudo", "-n", "apt-get", "install", "-y", "httrack"]), \
+                 mock.patch.object(cz.subprocess, "run", side_effect=fake_run):
+                ok, out = self.capture(call)
+                self.assertTrue(ok, out)
+                self.assertIn("Instalando dependencias para", out)
+                self.assertIn(f"[OK] '{name}' instalado correctamente.", out)
+                self.assertIn(f"[OK]", out)
+                installs = [c for c in calls if "install" in c]
+                runs = [c for c in calls if "install" not in c]
+                self.assertEqual(len(installs), 1)
+                self.assertIsInstance(installs[0], list)
+                if name in ("sherlock", "maigret", "holehe"):
+                    self.assertEqual(installs[0][:3], [sys.executable, "-m", "pip"])
+                self.assertEqual(len(runs), 1)
+                self.assertEqual(runs[0][0], f"/fake/bin/{name}")
+
+    def test_auto_install_failure_is_honest(self):
+        for name, call in self.CASES:
+            calls = []
+
+            def fake_run(cmd, *a, _calls=calls, **k):
+                _calls.append(cmd)
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+            with self.subTest(tool=name), \
+                 mock.patch.object(cz, "AUTO_INSTALL", True), \
+                 mock.patch.object(cz, "find_tool", return_value=None), \
+                 mock.patch.object(cz, "httrack_install_command",
+                                   return_value=["sudo", "-n", "apt-get", "install", "-y", "httrack"]), \
+                 mock.patch.object(cz.subprocess, "run", side_effect=fake_run):
+                ok, out = self.capture(call)
+                self.assertFalse(ok)
+                self.assertIn("No se pudo instalar", out)
+                self.assertIn("manualmente", out)
+                self.assertNotIn("[OK]", out)
+                # Solo se intento instalar; la herramienta nunca se ejecuto.
+                self.assertTrue(all("install" in c for c in calls))
+
+    def test_install_ok_but_binary_still_missing(self):
+        with mock.patch.object(cz, "AUTO_INSTALL", True), \
+             mock.patch.object(cz, "find_tool", return_value=None), \
+             mock.patch.object(cz.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 0)):
+            ok, out = self.capture(cz.username_search, "sherlock", "usuario")
+        self.assertFalse(ok)
+        self.assertIn("No se pudo instalar", out)
+        self.assertNotIn("[OK]", out)
+
+    def test_installer_oserror_no_crash(self):
+        with mock.patch.object(cz, "AUTO_INSTALL", True), \
+             mock.patch.object(cz, "find_tool", return_value=None), \
+             mock.patch.object(cz.subprocess, "run", side_effect=OSError("sin red")):
+            ok, out = self.capture(cz.username_search, "maigret", "usuario")
+        self.assertFalse(ok)
+        self.assertNotIn("[OK]", out)
+
+    def test_httrack_no_package_manager(self):
+        with mock.patch.object(cz, "AUTO_INSTALL", True), \
+             mock.patch.object(cz, "find_tool", return_value=None), \
+             mock.patch.object(cz, "httrack_install_command", return_value=None), \
+             mock.patch.object(cz.subprocess, "run") as run:
+            ok, out = self.capture(cz.web_downloader, "example.com", "sitio")
+        self.assertFalse(ok)
+        run.assert_not_called()
+        self.assertIn("No se pudo instalar", out)
+        self.assertNotIn("[OK]", out)
+
+    def test_failed_install_not_retried(self):
+        with mock.patch.object(cz, "AUTO_INSTALL", True), \
+             mock.patch.object(cz, "find_tool", return_value=None), \
+             mock.patch.object(cz.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 1)) as run:
+            self.capture(cz.username_search, "sherlock", "usuario")
+            self.capture(cz.username_search, "sherlock", "usuario")
+        self.assertEqual(run.call_count, 1)
+
+    def test_no_auto_install_skips_install(self):
+        for name, call in self.CASES:
+            with self.subTest(tool=name), \
+                 mock.patch.object(cz, "AUTO_INSTALL", False), \
+                 mock.patch.object(cz, "find_tool", return_value=None), \
+                 mock.patch.object(cz.subprocess, "run") as run:
+                ok, out = self.capture(call)
+                self.assertFalse(ok)
+                run.assert_not_called()
+                self.assertIn("Instalalo con", out)
+                self.assertIn("--no-auto-install", out)
+                self.assertNotIn("[OK]", out)
+
+    def test_cli_no_auto_install_flag(self):
+        p = run_cli("--help")
+        self.assertIn("--no-auto-install", p.stdout)
+        with mock.patch.object(cz, "AUTO_INSTALL", True), \
+             mock.patch.object(cz, "text_menu", return_value=0):
+            cz.main(["--no-auto-install"])
+            self.assertFalse(cz.AUTO_INSTALL)
+            cz.main([])
+            self.assertTrue(cz.AUTO_INSTALL)
+
+
+class TestPhoneAutoInstall(BaseCase):
+    def test_phonenumbers_auto_installed_on_importerror(self):
+        import builtins
+        real_import = builtins.__import__
+        state = {"installed": False}
+
+        def fake_import(name, *a, **k):
+            if name == "phonenumbers" or name.startswith("phonenumbers."):
+                if not state["installed"]:
+                    raise ImportError("No module named 'phonenumbers'")
+            return real_import(name, *a, **k)
+
+        def fake_run(cmd, *a, **k):
+            self.assertEqual(cmd[1:], ["-m", "pip", "install", "phonenumbers"])
+            state["installed"] = True
+            return subprocess.CompletedProcess(cmd, 0)
+
+        import importlib
+        real_import_module = importlib.import_module
+
+        def fake_import_module(name, package=None):
+            if name == "phonenumbers" and not state["installed"]:
+                raise ImportError("missing")
+            return real_import_module(name, package)
+
+        with mock.patch.object(cz, "AUTO_INSTALL", True), \
+             mock.patch.object(importlib, "import_module", side_effect=fake_import_module), \
+             mock.patch("builtins.__import__", side_effect=fake_import), \
+             mock.patch.object(cz.subprocess, "run", side_effect=fake_run) as run:
+            info, out = self.capture(cz.phone_lookup, "+12025550123")
+        self.assertIsNotNone(info, out)
+        self.assertIn("Washington", info["ubicacion"])
+        self.assertIn("[OK] 'phonenumbers' instalado correctamente.", out)
+        self.assertEqual(run.call_count, 1)
+
+    def test_phonenumbers_install_fails(self):
+        import importlib
+        with mock.patch.object(cz, "AUTO_INSTALL", True), \
+             mock.patch.object(importlib, "import_module", side_effect=ImportError("missing")), \
+             mock.patch.object(cz.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 1)):
+            info, out = self.capture(cz.phone_lookup, "+12025550123")
+        self.assertIsNone(info)
+        self.assertIn("No se pudo instalar", out)
+        self.assertNotIn("[OK]", out)
+
+    def test_phonenumbers_missing_no_auto_install(self):
+        import importlib
+        with mock.patch.object(cz, "AUTO_INSTALL", False), \
+             mock.patch.object(importlib, "import_module", side_effect=ImportError("missing")), \
+             mock.patch.object(cz.subprocess, "run") as run:
+            info, out = self.capture(cz.phone_lookup, "+12025550123")
+        self.assertIsNone(info)
+        run.assert_not_called()
+        self.assertIn("pip install phonenumbers", out)
+
+
+class TestHttrackInstallCommand(BaseCase):
+    def _which(self, available):
+        return lambda name: f"/usr/bin/{name}" if name in available else None
+
+    def test_termux(self):
+        with mock.patch.object(cz, "is_termux", return_value=True), \
+             mock.patch.object(cz.shutil, "which", side_effect=self._which({"pkg"})):
+            self.assertEqual(cz.httrack_install_command(), ["pkg", "install", "-y", "httrack"])
+
+    def test_macos(self):
+        with mock.patch.object(cz, "is_termux", return_value=False), \
+             mock.patch.object(cz.sys, "platform", "darwin"), \
+             mock.patch.object(cz.shutil, "which", side_effect=self._which({"brew"})):
+            self.assertEqual(cz.httrack_install_command(), ["brew", "install", "httrack"])
+
+    def test_debian_non_root_with_sudo(self):
+        with mock.patch.object(cz, "is_termux", return_value=False), \
+             mock.patch.object(cz.sys, "platform", "linux"), \
+             mock.patch.object(cz.os, "geteuid", return_value=1000), \
+             mock.patch.object(cz.shutil, "which", side_effect=self._which({"apt-get", "sudo"})):
+            self.assertEqual(cz.httrack_install_command(),
+                             ["/usr/bin/sudo", "-n", "/usr/bin/apt-get", "install", "-y", "httrack"])
+
+    def test_debian_root(self):
+        with mock.patch.object(cz, "is_termux", return_value=False), \
+             mock.patch.object(cz.sys, "platform", "linux"), \
+             mock.patch.object(cz.os, "geteuid", return_value=0), \
+             mock.patch.object(cz.shutil, "which", side_effect=self._which({"apt-get"})):
+            self.assertEqual(cz.httrack_install_command(),
+                             ["/usr/bin/apt-get", "install", "-y", "httrack"])
+
+    def test_debian_non_root_without_sudo(self):
+        with mock.patch.object(cz, "is_termux", return_value=False), \
+             mock.patch.object(cz.sys, "platform", "linux"), \
+             mock.patch.object(cz.os, "geteuid", return_value=1000), \
+             mock.patch.object(cz.shutil, "which", side_effect=self._which({"apt-get"})):
+            self.assertIsNone(cz.httrack_install_command())
+
+
+class TestStdlibOnlyTopLevel(unittest.TestCase):
+    STDLIB = {"argparse", "os", "re", "shutil", "subprocess", "sys", "datetime", "pathlib"}
+
+    def test_top_level_imports_are_stdlib(self):
+        import ast
+        tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+        mods = []
+        for node in tree.body:  # solo nivel superior
+            if isinstance(node, ast.Import):
+                mods += [a.name.split(".")[0] for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                mods.append((node.module or "").split(".")[0])
+        self.assertTrue(mods)
+        for m in mods:
+            self.assertIn(m, self.STDLIB, f"import de terceros en nivel superior: {m}")
+            self.assertIn(m, sys.stdlib_module_names)
+
+    def test_import_without_third_party_packages(self):
+        code = (
+            "import sys\n"
+            "class Block:\n"
+            "    def find_spec(self, name, path=None, target=None):\n"
+            "        if name.split('.')[0] in {'requests', 'phonenumbers', 'holehe'}:\n"
+            "            raise ImportError('bloqueado: ' + name)\n"
+            "        return None\n"
+            "sys.meta_path.insert(0, Block())\n"
+            "import cazadorrecon\n"
+            "print('IMPORT_OK')\n"
+        )
+        p = subprocess.run([sys.executable, "-c", code], cwd=REPO_DIR, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("IMPORT_OK", p.stdout)
+
+    def test_menu_starts_without_third_party_packages(self):
+        code = (
+            "import sys, runpy\n"
+            "class Block:\n"
+            "    def find_spec(self, name, path=None, target=None):\n"
+            "        if name.split('.')[0] in {'requests', 'phonenumbers', 'holehe'}:\n"
+            "            raise ImportError('bloqueado: ' + name)\n"
+            "        return None\n"
+            "sys.meta_path.insert(0, Block())\n"
+            "sys.argv = ['cazadorrecon.py']\n"
+            "runpy.run_path('cazadorrecon.py', run_name='__main__')\n"
+        )
+        tmp = tempfile.mkdtemp()
+        p = subprocess.run([sys.executable, "-c", code], cwd=REPO_DIR, input="",
+                           env=dict(os.environ, CAZADOR_RESULTS_DIR=tmp),
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Opcion (1-9)", p.stdout)
+        self.assertNotIn("Traceback", p.stderr)
+
+
+class TestProjectVenvFallback(BaseCase):
+    def _make_fake_venv(self):
+        venv = Path(self._tmp.name) / "proj" / ".venv"
+        py = venv / "bin" / "python"
+        py.parent.mkdir(parents=True)
+        py.write_text("", encoding="utf-8")
+        (venv / "lib" / "python3.13" / "site-packages" / "pip").mkdir(parents=True)
+        return venv, py
+
+    def test_uses_current_python_inside_venv(self):
+        # Las pruebas corren con .venv/bin/python, que tiene pip.
+        if sys.prefix == sys.base_prefix:
+            self.skipTest("no es venv")
+        self.assertEqual(cz.get_pip_python(), sys.executable)
+
+    def test_system_python_without_pip_uses_project_venv(self):
+        venv, py = self._make_fake_venv()
+        with mock.patch.object(cz, "PROJECT_VENV", venv), \
+             mock.patch.object(cz, "_pip_usable", side_effect=lambda p: Path(p) == py), \
+             mock.patch.object(cz.subprocess, "run") as run:
+            self.assertEqual(cz.get_pip_python(), str(py))
+            run.assert_not_called()
+
+    def test_creates_project_venv_when_missing(self):
+        venv = Path(self._tmp.name) / "proj2" / ".venv"
+        py = venv / "bin" / "python"
+
+        def fake_run(cmd, *a, **k):
+            self.assertEqual(cmd[1:], ["-m", "venv", str(venv)])
+            py.parent.mkdir(parents=True)
+            py.write_text("", encoding="utf-8")
+            (venv / "lib" / "python3.13" / "site-packages" / "pip").mkdir(parents=True)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with mock.patch.object(cz, "PROJECT_VENV", venv), \
+             mock.patch.object(cz, "_pip_usable", side_effect=lambda p: Path(p) == py and py.exists()), \
+             mock.patch.object(cz.subprocess, "run", side_effect=fake_run):
+            got, out = self.capture(cz.get_pip_python)
+        self.assertEqual(got, str(py))
+        self.assertIn("Preparando entorno local", out)
+
+    def test_externally_managed_system_python_uses_project_venv(self):
+        venv, py = self._make_fake_venv()
+        with mock.patch.object(cz, "PROJECT_VENV", venv), \
+             mock.patch.object(cz, "_pip_usable", return_value=True), \
+             mock.patch.object(cz, "_externally_managed", return_value=True):
+            self.assertEqual(cz.get_pip_python(), str(py))
+
+    def test_venv_creation_failure(self):
+        venv = Path(self._tmp.name) / "proj3" / ".venv"
+        with mock.patch.object(cz, "PROJECT_VENV", venv), \
+             mock.patch.object(cz, "_VENV_FAILED", False), \
+             mock.patch.object(cz, "_pip_usable", return_value=False), \
+             mock.patch.object(cz.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
+            got, out = self.capture(cz.get_pip_python)
+            self.assertIsNone(got)
+            self.assertEqual(cz.pip_install("phonenumbers"), -1)
+        self.assertIn("No se pudo crear el entorno", out)
+
+    def test_find_tool_searches_project_venv(self):
+        venv, _ = self._make_fake_venv()
+        exe = venv / "bin" / "maigret"
+        exe.write_text("#!/bin/sh\n", encoding="utf-8")
+        exe.chmod(0o755)
+        with mock.patch.object(cz, "PROJECT_VENV", venv), \
+             mock.patch.object(cz.shutil, "which", return_value=None), \
+             mock.patch.object(cz.sys, "executable", "/usr/bin/python3"):
+            self.assertEqual(cz.find_tool("maigret"), str(exe))
+
+    def test_project_site_packages_added_to_sys_path(self):
+        venv, _ = self._make_fake_venv()
+        sp = venv / "lib" / "python3.13" / "site-packages"
+        with mock.patch.object(cz, "PROJECT_VENV", venv), \
+             mock.patch.object(cz.sys, "path", list(sys.path)):
+            cz.add_project_venv_to_path()
+            self.assertIn(str(sp), cz.sys.path)
 
 
 if __name__ == "__main__":

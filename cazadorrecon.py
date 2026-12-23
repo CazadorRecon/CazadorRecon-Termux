@@ -94,30 +94,288 @@ TOOLS = {
     "sherlock": "pip install sherlock-project",
     "maigret": "pip install maigret",
     "holehe": "pip install holehe",
-    "httrack": "Termux: pkg install httrack | Debian/Ubuntu: sudo apt install httrack",
+    "httrack": "Termux: pkg install httrack | Debian/Ubuntu: sudo apt install httrack | macOS: brew install httrack",
 }
 
+# Paquetes pip que proveen cada ejecutable.
+PIP_PACKAGES = {
+    "sherlock": "sherlock-project",
+    "maigret": "maigret",
+    "holehe": "holehe",
+}
 
-def find_binary(name):
-    """Busca un ejecutable en PATH y, si no esta, junto al interprete actual (venv)."""
-    found = shutil.which(name)
+# Instalacion automatica bajo demanda (se desactiva con --no-auto-install).
+AUTO_INSTALL = True
+# Herramientas cuya instalacion automatica ya fallo en esta ejecucion (no reintentar).
+_INSTALL_FAILED = set()
+
+
+def find_tool(binary):
+    """
+    Busca un ejecutable y devuelve su ruta, o None.
+    Revisa PATH y tambien el directorio del interprete actual, para encontrar
+    herramientas instaladas en un venv aunque no este activado
+    (p. ej. .venv/bin/python cazadorrecon.py).
+    """
+    candidates = [binary]
+    if os.name == "nt" and not binary.lower().endswith((".exe", ".bat", ".cmd")):
+        candidates += [binary + ".exe", binary + ".bat", binary + ".cmd"]
+    for name in candidates:
+        found = shutil.which(name)
+        if found:
+            return found
+    exe_dir = Path(sys.executable).parent
+    folders = [exe_dir, exe_dir / "Scripts", PROJECT_VENV / "bin", PROJECT_VENV / "Scripts"]
+    for folder in folders:
+        for name in candidates:
+            candidate = folder / name
+            if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
+                return str(candidate)
+    return None
+
+
+# Compatibilidad con el nombre anterior.
+find_binary = find_tool
+
+
+# ---------------------------------------------------------------------------
+# Entorno de Python para instalar dependencias
+# ---------------------------------------------------------------------------
+
+PROJECT_VENV = SCRIPT_DIR / ".venv"
+_VENV_FAILED = False
+
+
+def _venv_python(venv_dir):
+    venv_dir = Path(venv_dir)
+    if os.name == "nt":
+        return venv_dir / "Scripts" / "python.exe"
+    return venv_dir / "bin" / "python"
+
+
+def _project_site_packages():
+    dirs = []
+    lib = PROJECT_VENV / "lib"
+    if lib.is_dir():
+        dirs += sorted(lib.glob("python*/site-packages"))
+    win = PROJECT_VENV / "Lib" / "site-packages"
+    if win.is_dir():
+        dirs.append(win)
+    return dirs
+
+
+def add_project_venv_to_path():
+    """Permite importar paquetes instalados en ./.venv aunque se ejecute con el Python del sistema."""
+    for d in _project_site_packages():
+        if str(d) not in sys.path:
+            sys.path.append(str(d))
+
+
+def _in_venv():
+    return sys.prefix != getattr(sys, "base_prefix", sys.prefix)
+
+
+def _pip_usable(python):
+    """Comprueba si un interprete tiene pip, sin lanzar procesos."""
+    python = Path(python)
+    # Sin resolve(): .venv/bin/python es un enlace al Python del sistema.
+    same = os.path.abspath(python) == os.path.abspath(sys.executable)
+    if same:
+        import importlib.util
+        try:
+            return importlib.util.find_spec("pip") is not None
+        except (ImportError, ValueError):
+            return False
+    if not python.exists():
+        return False
+    root = python.parent.parent
+    if (root / "Lib" / "site-packages" / "pip").is_dir():
+        return True
+    lib = root / "lib"
+    return lib.is_dir() and any(lib.glob("python*/site-packages/pip"))
+
+
+def _externally_managed():
+    """True si el Python del sistema bloquea 'pip install' (PEP 668, p. ej. Debian/Ubuntu)."""
+    if _in_venv():
+        return False
+    import sysconfig
+    for key in ("stdlib", "platstdlib"):
+        path = sysconfig.get_path(key)
+        if path and (Path(path) / "EXTERNALLY-MANAGED").exists():
+            return True
+    return False
+
+
+def get_pip_python():
+    """
+    Devuelve la ruta del interprete cuyo pip se usara para instalar dependencias.
+    - Si el Python actual tiene pip y puede instalar (venv, Termux, etc.), se usa ese.
+    - Si no (sin pip, o Python del sistema 'externally managed'), se usa/crea
+      el entorno ./.venv junto al script. Devuelve None si no se puede preparar.
+    """
+    global _VENV_FAILED
+    if _pip_usable(sys.executable) and not _externally_managed():
+        return sys.executable
+
+    vpy = _venv_python(PROJECT_VENV)
+    if not (vpy.exists() and _pip_usable(vpy)):
+        if _VENV_FAILED:
+            return None
+        print(f"[*] Preparando entorno local en {PROJECT_VENV} ...", flush=True)
+        try:
+            rc = subprocess.run([sys.executable, "-m", "venv", str(PROJECT_VENV)], check=False).returncode
+        except OSError:
+            rc = -1
+        if rc != 0 or not (vpy.exists() and _pip_usable(vpy)):
+            _VENV_FAILED = True
+            print("[!] No se pudo crear el entorno .venv. En Debian/Ubuntu instala: sudo apt install python3-venv")
+            return None
+    add_project_venv_to_path()
+    return str(vpy)
+
+
+def pip_install(package):
+    """Instala un paquete pip en el entorno adecuado. Devuelve el codigo de salida."""
+    python = get_pip_python()
+    if python is None:
+        return -1
+    rc = _run_install([python, "-m", "pip", "install", package])
+    add_project_venv_to_path()
+    return rc
+
+
+def _run_install(cmd):
+    """Ejecuta un comando de instalacion SIN shell. Devuelve el codigo de salida."""
+    print(f"[*] Ejecutando: {' '.join(cmd)}", flush=True)
+    try:
+        return subprocess.run(cmd, check=False).returncode
+    except OSError as e:
+        print(f"[!] No se pudo ejecutar el instalador: {e}")
+        return -1
+
+
+def is_termux():
+    return "com.termux" in os.environ.get("PREFIX", "") or Path("/data/data/com.termux").exists()
+
+
+def httrack_install_command():
+    """Devuelve el comando para instalar httrack segun el sistema, o None si no hay gestor."""
+    if is_termux() and shutil.which("pkg"):
+        return ["pkg", "install", "-y", "httrack"]
+    if sys.platform == "darwin" and shutil.which("brew"):
+        return ["brew", "install", "httrack"]
+    apt = shutil.which("apt-get")
+    if apt:
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            return [apt, "install", "-y", "httrack"]
+        sudo = shutil.which("sudo")
+        if sudo:
+            # -n: no pedir contrasena de forma interactiva; falla limpio si hace falta.
+            return [sudo, "-n", apt, "install", "-y", "httrack"]
+        return None
+    if shutil.which("pkg"):
+        return ["pkg", "install", "-y", "httrack"]
+    if shutil.which("brew"):
+        return ["brew", "install", "httrack"]
+    return None
+
+
+def _install_failed(name, manual=None):
+    _INSTALL_FAILED.add(name)
+    print(f"[!] No se pudo instalar '{name}' automaticamente.")
+    print(f"[i] Instalalo manualmente con: {manual or TOOLS.get(name, 'consulta la documentacion de ' + name)}")
+    return None
+
+
+def ensure_tool(name):
+    """
+    Devuelve la ruta del ejecutable. Si falta y la instalacion automatica esta
+    activada, intenta instalarlo y vuelve a comprobar. Devuelve None si no esta disponible.
+    """
+    found = find_tool(name)
     if found:
         return found
-    candidate = Path(sys.executable).parent / name
-    if candidate.is_file() and os.access(candidate, os.X_OK):
-        return str(candidate)
+    manual = TOOLS.get(name)
+    if not AUTO_INSTALL or name in _INSTALL_FAILED:
+        print(f"[!] '{name}' no esta instalado o no esta en el PATH.")
+        print(f"[i] Instalalo con: {manual or 'consulta la documentacion de ' + name}")
+        if not AUTO_INSTALL:
+            print("[i] La instalacion automatica esta desactivada (--no-auto-install).")
+        return None
+
+    print(f"[*] Instalando dependencias para '{name}'...", flush=True)
+    if name in PIP_PACKAGES:
+        rc = pip_install(PIP_PACKAGES[name])
+        found = find_tool(name)
+        if found:
+            print(f"[OK] '{name}' instalado correctamente.")
+            return found
+        if rc != 0:
+            print(f"[!] El instalador termino con error (codigo {rc}).")
+        return _install_failed(name, manual)
+    if name == "httrack":
+        cmd = httrack_install_command()
+        if cmd is None:
+            print("[!] No se encontro un gestor de paquetes compatible (pkg, apt-get o brew), "
+                  "o faltan permisos de administrador (sudo).")
+            return _install_failed(name, manual)
+    else:
+        return _install_failed(name, manual)
+
+    rc = _run_install(cmd)
+    found = find_tool(name)
+    if found:
+        print(f"[OK] '{name}' instalado correctamente.")
+        return found
+    if rc != 0:
+        print(f"[!] El instalador termino con error (codigo {rc}).")
+    return _install_failed(name, manual)
+
+
+def ensure_python_package(import_name, pip_name=None):
+    """
+    Importa un paquete de Python; si falta, lo instala con pip (si esta permitido)
+    y reintenta el import una vez. Devuelve el modulo o None.
+    """
+    import importlib
+
+    pip_name = pip_name or import_name
+    add_project_venv_to_path()
+    try:
+        return importlib.import_module(import_name)
+    except ImportError:
+        pass
+
+    manual = f"{Path(sys.executable).name} -m pip install {pip_name}"
+    if not AUTO_INSTALL or import_name in _INSTALL_FAILED:
+        print(f"[!] Falta la libreria '{pip_name}'. Instalala con: {manual}")
+        return None
+
+    print(f"[*] Instalando dependencias para '{pip_name}'...", flush=True)
+    rc = pip_install(pip_name)
+    add_project_venv_to_path()
+    importlib.invalidate_caches()
+    try:
+        module = importlib.import_module(import_name)
+    except ImportError:
+        module = None
+    if module is not None:
+        print(f"[OK] '{pip_name}' instalado correctamente.")
+        return module
+    if rc != 0:
+        print(f"[!] pip termino con error (codigo {rc}).")
+    _install_failed(import_name, manual)
     return None
 
 
 def run_external(name, args, cwd=None):
     """
-    Ejecuta una herramienta externa SIN shell.
-    Devuelve el codigo de salida, o None si la herramienta no esta instalada.
+    Ejecuta una herramienta externa SIN shell (instalandola antes si falta).
+    Devuelve el codigo de salida, o None si la herramienta no esta disponible.
     """
-    binary = find_binary(name)
+    binary = ensure_tool(name)
     if not binary:
-        print(f"[!] '{name}' no esta instalado o no esta en el PATH.")
-        print(f"[i] Instalalo con: {TOOLS.get(name, 'consulta la documentacion de ' + name)}")
         return None
     cmd = [binary, *args]
     try:
@@ -165,9 +423,8 @@ def holehe_lookup(email):
     print(f"\n[+] Ejecutando holehe para: {email}", flush=True)
     # Nota: holehe con -C termina con exit("...") y devuelve codigo 1 aunque tenga exito,
     # por eso no usamos -C; capturamos la salida y la guardamos nosotros.
-    binary = find_binary("holehe")
+    binary = ensure_tool("holehe")
     if not binary:
-        run_external("holehe", [])  # imprime el aviso de instalacion
         return False
     try:
         result = subprocess.run([binary, email, "--no-clear", "--no-color"], check=False,
@@ -271,11 +528,13 @@ def phone_lookup(phone, save=True):
     Info de telefono usando phonenumbers directamente (sin shell).
     Devuelve un dict con los datos, o None si el numero no es valido.
     """
+    phonenumbers = ensure_python_package("phonenumbers")
+    if phonenumbers is None:
+        return None
     try:
-        import phonenumbers
         from phonenumbers import carrier, geocoder, timezone
     except ImportError:
-        print("[!] Falta la libreria 'phonenumbers'. Instalala con: pip install phonenumbers")
+        print("[!] La libreria 'phonenumbers' esta incompleta. Reinstalala con: pip install --force-reinstall phonenumbers")
         return None
 
     raw = (phone or "").strip()
@@ -407,6 +666,8 @@ def build_parser():
     )
     parser.add_argument("--menu", action="store_true", help="abre el menu interactivo")
     parser.add_argument("--version", action="version", version=f"CazadorRecon v{VERSION}")
+    parser.add_argument("--no-auto-install", action="store_true",
+                        help="no instala automaticamente las herramientas o librerias faltantes")
     parser.add_argument("--phone", metavar="NUMERO",
                         help="muestra informacion de un telefono (formato internacional, ej. +12025550123)")
     return parser
@@ -420,6 +681,8 @@ def main(argv=None):
             pass
 
     args = build_parser().parse_args(argv)
+    global AUTO_INSTALL
+    AUTO_INSTALL = not args.no_auto_install
     try:
         if args.phone is not None:
             return 0 if phone_lookup(args.phone) is not None else 1
