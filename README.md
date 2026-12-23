@@ -91,7 +91,7 @@ python cazadorrecon.py --no-anim                    # abre el menu sin la animac
 python cazadorrecon.py --version
 python cazadorrecon.py --help
 python cazadorrecon.py --no-auto-install   # no instala herramientas faltantes automaticamente
-python cazadorrecon.py --no-open           # no abre automaticamente el PDF de Sherlock
+python cazadorrecon.py --no-open           # no abre automaticamente el PDF de Sherlock o Holehe
 ```
 
 En el menu interactivo, `Ctrl+C` o el fin de la entrada (EOF) cierran el programa limpiamente.
@@ -102,7 +102,7 @@ En el menu interactivo, `Ctrl+C` o el fin de la entrada (EOF) cierran el program
 |---|---|---|---|
 | 1 | Sherlock | Se instala solo si falta (`sherlock`) | `results/sherlock/<username>.txt` y reporte `<username>.pdf` |
 | 2 | Maigret | Se instala solo si falta (`maigret`) | `results/maigret/` |
-| 3 | Holehe (email) | Se instala solo si falta (`holehe`) | `results/holehe/` |
+| 3 | Holehe (email) | Se instala solo si falta (`holehe`) | `results/holehe/<email>_<fecha>.txt` y reporte `<email>_<fecha>.pdf` |
 | 4 | WhatsApp OSINT | Implementado (`phonenumbers` + enlaces `wa.me`; no confirma si el numero tiene cuenta) | `results/whatsapp/` |
 | 5 | Telegram OSINT | Implementado (perfil publico `t.me/<usuario>`, solo biblioteca estandar) | `results/telegram/` |
 | 6 | TikTok OSINT | Genera y guarda la URL del perfil | `results/tiktok/` |
@@ -166,6 +166,17 @@ Cuando Sherlock termina correctamente, CazadorRecon lee `results/sherlock/<usern
 - Sherlock se ejecuta con `--txt` porque desde la version 0.16 no guarda el `.txt` por defecto.
 
 Apertura automatica: solo si la salida es una terminal interactiva y no se uso `--no-open` ni `CAZADOR_NO_OPEN=1`. Se usa `termux-open` si existe (Termux); si no, `xdg-open` solo cuando hay entorno grafico (`DISPLAY` o `WAYLAND_DISPLAY`); en macOS `open` y en Windows el visor por defecto. Se lanza en segundo plano, sin bloquear el menu. En una terminal sin visor (por ejemplo Kali NetHunter sin pantalla) se muestra la ruta del PDF y, en Android, como abrirlo desde Termux con `termux-open <ruta>` o copiarlo a `/sdcard/Download/`.
+
+## Reporte PDF de Holehe (opcion 3)
+
+Cuando Holehe termina correctamente, CazadorRecon guarda su salida en `results/holehe/<email>_<fecha>.txt` (igual que antes), genera `results/holehe/<email>_<fecha>.pdf` junto a el y muestra `[+] PDF guardado en: <ruta>`. Usa el mismo generador PDF 1.4 sin dependencias que Sherlock.
+
+- Encabezado: `CazadorRecon v21.0 - Reporte Holehe`, email, fecha y hora, y conteos: encontradas `[+]`, no encontradas `[-]`, limite o error `[x]` y total de sitios revisados.
+- Primero aparecen los **sitios encontrados `[+]`** (con los datos de recuperacion que muestre Holehe), luego los de limite o error `[x]` si hay alguno, y al final los no encontrados `[-]` en una lista compacta de varias columnas.
+- Cada nombre de sitio que es un dominio real (p. ej. `twitter.com`) es un enlace clicable a `https://<dominio>`; cualquier otro texto se muestra sin enlace.
+- Sin resultados `[+]`: `No se encontraron cuentas registradas con este email.`
+- Si Holehe termina con error no se guarda nada. Si falla la generacion del PDF se muestra un aviso `[!]` y el `.txt` se conserva.
+- La apertura automatica sigue las mismas reglas que en Sherlock (`--no-open`, `CAZADOR_NO_OPEN=1`, solo en terminal interactiva, `termux-open` / `xdg-open` / `open`).
 
 ## Otras herramientas recomendadas
 

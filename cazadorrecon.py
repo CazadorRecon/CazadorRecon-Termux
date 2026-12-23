@@ -692,7 +692,7 @@ def username_search(tool, username):
     return ok
 
 
-def holehe_lookup(email):
+def holehe_lookup(email, open_pdf=True):
     """Holehe: comprueba en que sitios esta registrado un email."""
     email = (email or "").strip()
     if not email or "@" not in email:
@@ -719,7 +719,9 @@ def holehe_lookup(email):
         return report_result("holehe", result.returncode)
     path = out_dir / f"{sanitize_filename(email, 'email')}_{timestamp()}.txt"
     path.write_text(output, encoding="utf-8")
-    return report_result("holehe", 0, path)
+    ok = report_result("holehe", 0, path)
+    export_holehe_pdf(path, email, open_pdf=open_pdf)
+    return ok
 
 
 def web_downloader(url=None, folder_name=None):
@@ -1955,6 +1957,299 @@ def export_sherlock_pdf(username, out_dir, started_at=None):
 
 
 # ---------------------------------------------------------------------------
+# Reporte PDF de Holehe (reutiliza el mismo generador PDF 1.4 sin dependencias)
+# ---------------------------------------------------------------------------
+
+_ANSI_ESCAPE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])"
+)
+# Linea de resultado: [+], [-] o [x] al inicio (se tolera espacio dentro de los corchetes).
+_HOLEHE_RESULT = re.compile(r"^\[\s*([+\-xX✓✗])\s*\]\s*(.*)$")
+_HOLEHE_LEGEND = re.compile(r"email\s+used|email\s+not\s+used|rate\s*limit", re.IGNORECASE)
+_HOLEHE_CHECKED = re.compile(r"(\d+)\s+websites?\s+checked", re.IGNORECASE)
+# Nombre de dominio real: etiquetas alfanumericas (guiones internos) y TLD alfabetico o punycode.
+_DOMAIN_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_DOMAIN_RE = re.compile(
+    rf"^(?:{_DOMAIN_LABEL}\.)+(?:[a-z]{{2,63}}|xn--[a-z0-9-]{{2,59}})$", re.IGNORECASE
+)
+
+
+def strip_ansi(text):
+    """Quita secuencias de escape ANSI (colores, borrado de pantalla, etc.)."""
+    return _ANSI_ESCAPE.sub("", text or "")
+
+
+def is_domain_name(value):
+    """True si value parece un nombre de dominio real (p. ej. twitter.com)."""
+    value = (value or "").strip().rstrip(".")
+    if not value or len(value) > 253:
+        return False
+    try:
+        ascii_value = value.encode("idna").decode("ascii")
+    except (UnicodeError, ValueError):
+        return False
+    return bool(_DOMAIN_RE.match(ascii_value))
+
+
+def domain_url(value):
+    """Devuelve https://<dominio> solo si value es un dominio real; si no, None."""
+    if not is_domain_name(value):
+        return None
+    value = value.strip().rstrip(".")
+    try:
+        host = value.encode("idna").decode("ascii").lower()
+    except (UnicodeError, ValueError):
+        return None
+    return f"https://{host}"
+
+
+def parse_holehe_output(text):
+    """
+    Analiza la salida guardada de holehe 1.61 (--no-clear --no-color).
+    Devuelve dict con listas "found" ([{site, detail}]), "not_found", "errors"
+    (nombres de sitio) y "checked" (int de 'N websites checked' o None).
+    Tolera codigos ANSI, \r de la barra de progreso, espacios extra y lineas faltantes.
+    """
+    text = strip_ansi(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    found, not_found, errors = [], [], []
+    checked = None
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        m_checked = _HOLEHE_CHECKED.search(line)
+        if m_checked and checked is None:
+            try:
+                checked = int(m_checked.group(1))
+            except ValueError:
+                checked = None
+            continue
+        m = _HOLEHE_RESULT.match(line)
+        if not m:
+            continue
+        mark, rest = m.group(1), m.group(2).strip()
+        if not rest or _HOLEHE_LEGEND.search(rest):
+            continue  # leyenda final: "[+] Email used, [-] Email not used, [x] Rate limit"
+        parts = rest.split(None, 1)
+        site = parts[0].strip().rstrip(",;")
+        detail = parts[1].strip() if len(parts) > 1 else ""
+        if not site:
+            continue
+        if mark in "+✓":
+            found.append({"site": site, "detail": detail})
+        elif mark == "-":
+            not_found.append(site)
+        else:
+            errors.append(site)
+    return {"found": found, "not_found": not_found, "errors": errors, "checked": checked}
+
+
+def write_holehe_pdf(path, email, results, generated_at=None):
+    """
+    Genera un PDF 1.4 (sin dependencias externas) con los resultados de Holehe.
+    Los dominios reales se escriben como enlaces clicables https://<dominio>.
+    """
+    path = Path(path)
+    results = results or {}
+    found = list(results.get("found") or [])
+    not_found = list(results.get("not_found") or [])
+    errors = list(results.get("errors") or [])
+    checked = results.get("checked")
+    total_lines = len(found) + len(not_found) + len(errors)
+    if not isinstance(checked, int) or checked < total_lines:
+        checked = total_lines
+    generated_at = generated_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    email = str(email or "")
+
+    doc = _PdfDoc()
+    dark = (0.10, 0.14, 0.20)
+    accent = (0.85, 0.45, 0.10)
+    gray = (0.40, 0.40, 0.40)
+    link_color = (0.05, 0.30, 0.70)
+    green = (0.05, 0.45, 0.18)
+    red = (0.70, 0.15, 0.10)
+    left = PDF_MARGIN
+    right = PDF_PAGE_W - PDF_MARGIN
+    usable = right - left
+
+    def header_first():
+        top = PDF_PAGE_H
+        doc.rect(0, top - 78, PDF_PAGE_W, 78, dark)
+        doc.rect(0, top - 82, PDF_PAGE_W, 4, accent)
+        doc.text(left, top - 36, f"CazadorRecon v{VERSION} - Reporte Holehe", 18, bold=True, color=(1, 1, 1))
+        email_txt = _wrap_text(pdf_safe_text(f"Email: {email}"), 12, usable)[0]
+        doc.text(left, top - 60, email_txt, 12, color=(0.92, 0.92, 0.92))
+        y = top - 104
+        doc.text(left, y, f"Fecha: {generated_at}", 10, color=gray)
+        y -= 18
+        counts = [
+            (f"Encontradas [+]: {len(found)}", green),
+            (f"No encontradas [-]: {len(not_found)}", (0, 0, 0)),
+            (f"Limite o error [x]: {len(errors)}", red if errors else (0, 0, 0)),
+            (f"Total revisados: {checked}", (0, 0, 0)),
+        ]
+        x = left
+        for label, color in counts:
+            doc.text(x, y, label, 10, bold=True, color=color)
+            x += pdf_text_width(label, 10, True) + 22
+        y -= 10
+        doc.line(left, y, right, y, accent, 1.0)
+        return y - 24
+
+    def header_next(page_index):
+        top = PDF_PAGE_H
+        doc.rect(0, top - 34, PDF_PAGE_W, 34, dark)
+        doc.rect(0, top - 37, PDF_PAGE_W, 3, accent)
+        title = _wrap_text(pdf_safe_text(f"CazadorRecon v{VERSION} - Reporte Holehe - {email}"), 11, usable, True)[0]
+        doc.text(left, top - 22, title, 11, bold=True, color=(1, 1, 1))
+        return top - 37 - 24
+
+    def ensure(y, need):
+        if y - need < PDF_BOTTOM:
+            doc.new_page()
+            return header_next(len(doc.pages) - 1)
+        return y
+
+    def section(y, title, color):
+        y = ensure(y, 40)
+        doc.text(left, y, title, 12, bold=True, color=color)
+        y -= 5
+        doc.line(left, y, right, y, color, 0.6)
+        return y - 16
+
+    def site_text(doc_, x, y, site, size, color_plain=(0, 0, 0)):
+        """Escribe un sitio; lo enlaza solo si es un dominio real. Devuelve el ancho."""
+        safe = pdf_safe_text(site)
+        uri = domain_url(site)
+        w = pdf_text_width(safe, size)
+        doc_.text(x, y, safe, size, color=link_color if uri else color_plain)
+        if uri:
+            doc_.line(x, y - 1.5, x + w, y - 1.5, link_color, 0.4)
+            doc_.link((x, y - 3, x + w, y + size), uri)
+        return w
+
+    def site_list(y, entries, size=10):
+        line_h = size + 4
+        for idx, entry in enumerate(entries, start=1):
+            site = entry["site"] if isinstance(entry, dict) else str(entry)
+            detail = entry.get("detail", "") if isinstance(entry, dict) else ""
+            prefix = f"{idx}. "
+            prefix_w = pdf_text_width(prefix, size)
+            text = site + (f"   {detail}" if detail else "")
+            parts = _wrap_text(pdf_safe_text(text), size, usable - prefix_w)
+            for part_i, part in enumerate(parts):
+                y = ensure(y, line_h)
+                if part_i == 0:
+                    doc.text(left, y, prefix, size, color=gray)
+                    x = left + prefix_w
+                    safe_site = pdf_safe_text(site)
+                    if part == safe_site or part.startswith(safe_site + " "):
+                        site_text(doc, x, y, site, size)
+                        rest = part[len(safe_site):]
+                        if rest:
+                            doc.text(x + pdf_text_width(safe_site, size), y, rest, size, color=gray)
+                    else:
+                        # El dominio se partio en varias lineas: se escribe sin enlace.
+                        doc.text(x, y, part, size)
+                else:
+                    doc.text(left + prefix_w, y, part, size, color=gray)
+                y -= line_h
+            y -= 2
+        return y
+
+    def compact_columns(y, sites, size=8):
+        """Lista compacta en varias columnas; enlaza solo dominios reales."""
+        line_h = size + 4
+        longest = max(pdf_text_width(pdf_safe_text(s), size) for s in sites)
+        cols = 4
+        while cols > 1 and longest + 6 > usable / cols:
+            cols -= 1
+        col_w = usable / cols
+        rows = (len(sites) + cols - 1) // cols
+        # Orden por columnas (de arriba abajo) para leer alfabeticamente.
+        for row in range(rows):
+            tall = 1
+            cells = []
+            for col in range(cols):
+                i = col * rows + row
+                if i < len(sites):
+                    parts = _wrap_text(pdf_safe_text(sites[i]), size, col_w - 6)
+                    tall = max(tall, len(parts))
+                    cells.append((col, sites[i], parts))
+            y = ensure(y, line_h * tall)
+            for col, site, parts in cells:
+                x = left + col * col_w
+                if len(parts) == 1:
+                    site_text(doc, x, y, site, size, color_plain=gray)
+                else:
+                    for k, part in enumerate(parts):
+                        doc.text(x, y - k * line_h, part, size, color=gray)
+            y -= line_h * tall
+        return y
+
+    y = header_first()
+
+    y = section(y, f"Sitios encontrados [+] ({len(found)})", green)
+    if found:
+        y = site_list(y, found)
+    else:
+        y = ensure(y, 16)
+        doc.text(left, y, "No se encontraron cuentas registradas con este email.", 10)
+        y -= 14
+    y -= 12
+
+    if errors:
+        y = section(y, f"Limite de intentos o error [x] ({len(errors)})", red)
+        y = site_list(y, errors, size=9)
+        y = ensure(y, 12)
+        doc.text(left, y, "Estos sitios no pudieron comprobarse (limite de peticiones o error); el resultado es desconocido.",
+                 8, color=gray)
+        y -= 14
+        y -= 12
+
+    y = section(y, f"Sitios no encontrados [-] ({len(not_found)})", gray)
+    if not_found:
+        y = compact_columns(y, not_found)
+    else:
+        y = ensure(y, 14)
+        doc.text(left, y, "(ninguno)", 9, color=gray)
+        y -= 12
+
+    total_pages = len(doc.pages)
+    for i in range(total_pages):
+        doc.line(left, PDF_FOOTER_Y + 12, right, PDF_FOOTER_Y + 12, (0.75, 0.75, 0.75), 0.5, page=i)
+        doc.text(left, PDF_FOOTER_Y, f"CazadorRecon v{VERSION}", 8, color=gray, page=i)
+        label = f"Pagina {i + 1} de {total_pages}"
+        doc.text(right - pdf_text_width(label, 8), PDF_FOOTER_Y, label, 8, color=gray, page=i)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(doc.build(title=f"CazadorRecon v{VERSION} - Reporte Holehe - {email}"))
+    return path
+
+
+def export_holehe_pdf(txt_path, email, open_pdf=True):
+    """Genera el PDF junto al .txt de Holehe y lo abre si se permite. Nunca lanza errores."""
+    try:
+        txt_path = Path(txt_path)
+        text = txt_path.read_text(encoding="utf-8", errors="replace")
+        results = parse_holehe_output(text)
+        pdf_path = txt_path.with_name(txt_path.stem + ".pdf")
+        write_holehe_pdf(pdf_path, email, results)
+    except Exception as e:  # el .txt ya esta guardado; el PDF nunca debe romper la ejecucion
+        print(f"[!] No se pudo generar el PDF de Holehe: {e}. El archivo .txt se conserva.")
+        return None
+    print(f"[+] PDF guardado en: {pdf_path} ({len(results['found'])} sitio(s) encontrado(s))")
+    if open_pdf and _auto_open_allowed():
+        try:
+            opener = open_file_default(pdf_path)
+        except Exception as e:
+            print(f"[!] No se pudo abrir el PDF: {e}")
+            opener = None
+        if opener:
+            print(f"[+] Abriendo PDF con {opener}...")
+    return pdf_path
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -1979,7 +2274,7 @@ def build_parser():
     parser.add_argument("--no-anim", action="store_true",
                         help="no muestra la animacion de inicio del menu interactivo")
     parser.add_argument("--no-open", action="store_true",
-                        help="no abre automaticamente el reporte PDF al terminar Sherlock")
+                        help="no abre automaticamente el reporte PDF al terminar Sherlock o Holehe")
     parser.add_argument("--anim", action="store_true",
                         help="muestra la animacion de inicio una vez y sale")
     return parser

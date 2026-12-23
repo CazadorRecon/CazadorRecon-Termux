@@ -167,6 +167,15 @@ Pedido del usuario: que los resultados de Sherlock se abran en PDF al terminar.
 - Si Sherlock falla (`rc != 0`) no se genera PDF. Si falta el `.txt` o falla la escritura se avisa sin traceback.
 - Pruebas nuevas: `TestSherlockPdf` y `TestOpenPdf` (estructura y offsets xref, enlaces, varias paginas, vacio, caracteres especiales, exito/fallo de Sherlock, orden de abridores, TTY, `--no-open`, `CAZADOR_NO_OPEN`, `OSError`; verificacion con `pdfinfo`/`pdftotext` si estan instalados).
 
+## Reporte PDF de Holehe (actualizacion posterior)
+
+Pedido del usuario: que Holehe (opcion 3) genere y abra un PDF al terminar, igual que Sherlock.
+
+- **Analisis:** `parse_holehe_output()` quita codigos ANSI, normaliza `\r` (barra de progreso tqdm en stderr) y clasifica las lineas `[+]` (encontrado, con datos extra opcionales), `[-]` (no encontrado) y `[x]` (limite o error). Ignora la leyenda final `[+] Email used, [-] Email not used, [x] Rate limit`, creditos y cabecera, y lee `N websites checked` como total revisado.
+- **PDF:** `write_holehe_pdf()` reutiliza `_PdfDoc`, `pdf_safe_text` y `_wrap_text` sin cambiar `write_results_pdf()` de Sherlock. Encontrados primero, luego `[x]`, luego `[-]` en columnas (orden por columnas). Solo los nombres que pasan `is_domain_name()` se enlazan como `https://<dominio>`.
+- **Integracion:** `holehe_lookup(email, open_pdf=True)` guarda el `.txt` igual que antes y llama a `export_holehe_pdf()`, que escribe `<mismo_nombre>.pdf`, imprime `[+] PDF guardado en: ...` y abre con `open_file_default()` si `_auto_open_allowed()` lo permite. Cualquier error del PDF se avisa con `[!]` sin perder el `.txt`.
+- Pruebas nuevas: `TestHolehePdf` (analisis con ANSI, 0 encontrados, casos limite, dominios validos, estructura/enlaces del PDF, `.txt` + `.pdf`, fallo de Holehe, fallo del PDF, TTY, `--no-open`, `open_pdf=False`, menu opcion 3).
+
 ## Roadmap sugerido
 1. (Hecho) WhatsApp OSINT y Telegram OSINT implementados.
 2. Agregar flags CLI directos para las demas herramientas (`--sherlock`, `--maigret`, `--holehe`, `--tiktok`) para uso sin menu.

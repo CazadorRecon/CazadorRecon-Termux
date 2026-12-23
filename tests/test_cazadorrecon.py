@@ -2108,3 +2108,229 @@ class TestAutoPlusPhone(BaseCase):
                 ens.assert_not_called()
                 run.assert_not_called()
                 self.assertIn("Numero no valido", out)
+
+
+HOLEHE_SAMPLE = (
+    "\n\nTwitter : @palenath\n"
+    "Github : https://github.com/megadose/holehe\n"
+    "\n\n********************\n   user@example.com\n********************\n"
+    "\x1b[35m[-]\x1b[0m 7cups.com\n"
+    "[+] adobe.com a***@example.com / 06*******12\n"
+    "\x1b[31m[x]\x1b[0m amazon.com\n"
+    "[-] about.me\n"
+    "[+] github.com\n"
+    "  [-] twitter.com\n"
+    "  [+]  instagram.com  \n"
+    "[X] discord.com\n"
+    "\n\x1b[32m[+]\x1b[0m Email used,\x1b[35m [-] Email not used\x1b[0m,\x1b[31m [x] Rate limit\x1b[0m\n"
+    "120 websites checked in 12.34 seconds\n"
+    "Twitter : @palenath\n"
+)
+HOLEHE_ZERO = (
+    "\n********************\n   user@example.com\n********************\n"
+    "[-] adobe.com\n[-] github.com\n[x] amazon.com\n\n"
+    "[+] Email used, [-] Email not used, [x] Rate limit\n"
+    "3 websites checked in 1.00 seconds\n"
+)
+
+
+class TestHolehePdf(BaseCase):
+    def setUp(self):
+        super().setUp()
+        self.pdf_dir = Path(self._tmp.name) / "pdf"
+        self.pdf_dir.mkdir()
+        self._auto = cz.AUTO_OPEN
+        cz.AUTO_OPEN = True
+
+    def tearDown(self):
+        cz.AUTO_OPEN = self._auto
+        super().tearDown()
+
+    def _poppler_text(self, path):
+        if not shutil.which("pdftotext"):
+            return None
+        p = subprocess.run(["pdftotext", "-layout", str(path), "-"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stderr.strip(), "")
+        return p.stdout
+
+    def test_strip_ansi(self):
+        self.assertEqual(cz.strip_ansi("\x1b[35m[-]\x1b[0m a.com\x1b[H\x1b[J"), "[-] a.com")
+
+    def test_parse_holehe_161_with_ansi(self):
+        r = cz.parse_holehe_output(HOLEHE_SAMPLE)
+        self.assertEqual([f["site"] for f in r["found"]], ["adobe.com", "github.com", "instagram.com"])
+        self.assertEqual(r["found"][0]["detail"], "a***@example.com / 06*******12")
+        self.assertEqual(r["not_found"], ["7cups.com", "about.me", "twitter.com"])
+        self.assertEqual(r["errors"], ["amazon.com", "discord.com"])
+        self.assertEqual(r["checked"], 120)
+
+    def test_parse_holehe_zero_hits(self):
+        r = cz.parse_holehe_output(HOLEHE_ZERO)
+        self.assertEqual(r["found"], [])
+        self.assertEqual(r["not_found"], ["adobe.com", "github.com"])
+        self.assertEqual(r["errors"], ["amazon.com"])
+        self.assertEqual(r["checked"], 3)
+
+    def test_parse_holehe_edge_cases(self):
+        for text in ("", None, "   \n\n"):
+            r = cz.parse_holehe_output(text)
+            self.assertEqual((r["found"], r["not_found"], r["errors"], r["checked"]), ([], [], [], None))
+        # Sin [-] ni [x] (p. ej. --only-used), con \r de la barra de progreso y Unicode.
+        r = cz.parse_holehe_output(" 10%|##  | 12/120\r100%|####| 120/120\r\n[+] café.example\n[+] twitter.com\n")
+        self.assertEqual([f["site"] for f in r["found"]], ["caf\u00e9.example", "twitter.com"])
+        self.assertEqual(r["not_found"], [])
+        self.assertIsNone(r["checked"])
+        # La leyenda sola no cuenta como sitio.
+        self.assertEqual(cz.parse_holehe_output("[+] Email used, [-] Email not used, [x] Rate limit")["found"], [])
+
+    def test_domain_links_only_for_real_domains(self):
+        self.assertEqual(cz.domain_url("twitter.com"), "https://twitter.com")
+        self.assertEqual(cz.domain_url("Forum.Kodi.TV"), "https://forum.kodi.tv")
+        self.assertEqual(cz.domain_url("badeggsonline.co.uk"), "https://badeggsonline.co.uk")
+        for bad in ("<script>x", "no es dominio", "localhost", "-bad.com", "a..b.com", "", "javascript:alert(1)",
+                    "example.com/path", "1.2.3.4"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(cz.domain_url(bad))
+
+    def test_pdf_structure_content_and_links(self):
+        path = self.pdf_dir / "holehe.pdf"
+        cz.write_holehe_pdf(path, "user@example.com", cz.parse_holehe_output(HOLEHE_SAMPLE),
+                            generated_at="2026-12-23 09:30:00")
+        data = path.read_bytes()
+        _pdf_check_structure(self, data)
+        self.assertEqual(_pdf_uris(data), [b"https://" + s for s in (
+            b"adobe.com", b"github.com", b"instagram.com", b"amazon.com", b"discord.com",
+            b"7cups.com", b"about.me", b"twitter.com")])
+        if shutil.which("pdfinfo"):
+            p = subprocess.run(["pdfinfo", str(path)], capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("PDF version:     1.4", p.stdout)
+            self.assertIn("Pages:           1", p.stdout)
+        text = self._poppler_text(path)
+        if text is not None:
+            self.assertIn("CazadorRecon v21.0 - Reporte Holehe", text)
+            self.assertIn("Email: user@example.com", text)
+            self.assertIn("2026-12-23 09:30:00", text)
+            self.assertIn("Encontradas [+]: 3", text)
+            self.assertIn("No encontradas [-]: 3", text)
+            self.assertIn("Limite o error [x]: 2", text)
+            self.assertIn("Total revisados: 120", text)
+            self.assertLess(text.index("Sitios encontrados [+]"), text.index("Limite de intentos o error [x]"))
+            self.assertLess(text.index("Limite de intentos o error [x]"), text.index("Sitios no encontrados [-]"))
+            self.assertIn("adobe.com a***@example.com", text)
+            self.assertNotIn("\x1b", text)
+            self.assertNotIn("Email not used", text)
+
+    def test_pdf_zero_hits_and_many_not_found(self):
+        path = self.pdf_dir / "zero.pdf"
+        cz.write_holehe_pdf(path, "user@example.com", cz.parse_holehe_output(HOLEHE_ZERO))
+        _pdf_check_structure(self, path.read_bytes())
+        text = self._poppler_text(path)
+        if text is not None:
+            self.assertIn("No se encontraron cuentas registradas", text)
+            self.assertIn("Encontradas [+]: 0", text)
+        many = {"found": [], "not_found": [f"sitio{i}.example.com" for i in range(150)] + ["raro texto"],
+                "errors": [], "checked": None}
+        path = self.pdf_dir / "many.pdf"
+        cz.write_holehe_pdf(path, "user@example.com", many)
+        data = path.read_bytes()
+        _pdf_check_structure(self, data)
+        self.assertEqual(data.count(b"/Type /Page "), 1)  # compacto: 151 sitios caben en una pagina
+        self.assertEqual(len(_pdf_uris(data)), 150)  # "raro texto" no es dominio: sin enlace
+        text = self._poppler_text(path)
+        if text is not None:
+            self.assertIn("Total revisados: 151", text)
+            self.assertIn("sitio149.example.com", text)
+
+    def _run_holehe(self, rc=0, stdout=HOLEHE_SAMPLE, **kwargs):
+        completed = subprocess.CompletedProcess([], rc, stdout=stdout, stderr="")
+        with mock.patch.object(cz, "find_tool", return_value="/usr/bin/holehe"), \
+             mock.patch.object(cz.subprocess, "run", return_value=completed), \
+             mock.patch.object(cz, "open_file_default", return_value="termux-open") as opener:
+            ok, out = self.capture(cz.holehe_lookup, "user@example.com", **kwargs)
+        d = self.results / "holehe"
+        txts = sorted(d.glob("*.txt")) if d.exists() else []
+        pdfs = sorted(d.glob("*.pdf")) if d.exists() else []
+        return ok, out, txts, pdfs, opener
+
+    def test_run_holehe_writes_txt_and_pdf(self):
+        ok, out, txts, pdfs, opener = self._run_holehe()
+        self.assertTrue(ok)
+        self.assertEqual(len(txts), 1)
+        self.assertEqual(len(pdfs), 1)
+        self.assertEqual(pdfs[0].stem, txts[0].stem)
+        self.assertTrue(txts[0].name.startswith("user@example.com_"))
+        self.assertEqual(txts[0].read_text(encoding="utf-8"), HOLEHE_SAMPLE)
+        _pdf_check_structure(self, pdfs[0].read_bytes())
+        self.assertIn(f"[+] PDF guardado en: {pdfs[0]}", out)
+        self.assertIn(f"Resultados en: {txts[0]}", out)
+        opener.assert_not_called()  # stdout redirigido: no es una terminal
+
+    def test_run_holehe_failure_no_files(self):
+        ok, out, txts, pdfs, opener = self._run_holehe(rc=2)
+        self.assertFalse(ok)
+        self.assertEqual((txts, pdfs), ([], []))
+        self.assertNotIn("PDF guardado", out)
+        opener.assert_not_called()
+
+    def test_run_holehe_pdf_failure_keeps_txt(self):
+        with mock.patch.object(cz, "write_holehe_pdf", side_effect=RuntimeError("boom")):
+            ok, out, txts, pdfs, opener = self._run_holehe()
+        self.assertTrue(ok)
+        self.assertEqual(len(txts), 1)
+        self.assertEqual(pdfs, [])
+        self.assertIn("[!] No se pudo generar el PDF de Holehe", out)
+        self.assertIn("[OK]", out)
+        opener.assert_not_called()
+
+    def _tty_run(self, isatty, open_pdf=True, argv_no_open=False):
+        completed = subprocess.CompletedProcess([], 0, stdout=HOLEHE_SAMPLE, stderr="")
+        stdout = mock.Mock()
+        stdout.isatty.return_value = isatty
+        buf = io.StringIO()
+        stdout.write = buf.write
+        cz.AUTO_OPEN = not argv_no_open
+        with mock.patch.dict(os.environ, {}), \
+             mock.patch.object(cz.sys, "stdout", stdout), \
+             mock.patch.object(cz, "find_tool", return_value="/usr/bin/holehe"), \
+             mock.patch.object(cz.subprocess, "run", return_value=completed), \
+             mock.patch.object(cz, "open_file_default", return_value="termux-open") as opener:
+            os.environ.pop("CAZADOR_NO_OPEN", None)
+            ok = cz.holehe_lookup("user@example.com", open_pdf=open_pdf)
+        pdfs = sorted((self.results / "holehe").glob("*.pdf"))
+        return ok, pdfs, opener, buf.getvalue()
+
+    def test_auto_open_when_tty(self):
+        ok, pdfs, opener, out = self._tty_run(True)
+        self.assertTrue(ok)
+        opener.assert_called_once_with(pdfs[0])
+        self.assertIn("[+] Abriendo PDF con termux-open...", out)
+
+    def test_no_auto_open_when_not_tty(self):
+        ok, pdfs, opener, out = self._tty_run(False)
+        opener.assert_not_called()
+        self.assertIn("[+] PDF guardado en:", out)
+
+    def test_no_auto_open_with_no_open_flag(self):
+        ok, pdfs, opener, out = self._tty_run(True, argv_no_open=True)
+        self.assertEqual(len(pdfs), 1)
+        opener.assert_not_called()
+
+    def test_no_auto_open_with_open_pdf_false(self):
+        ok, pdfs, opener, out = self._tty_run(True, open_pdf=False)
+        self.assertEqual(len(pdfs), 1)
+        opener.assert_not_called()
+
+    def test_menu_option_3_generates_pdf(self):
+        completed = subprocess.CompletedProcess([], 0, stdout=HOLEHE_SAMPLE, stderr="")
+        answers = iter(["3", "user@example.com", "10"])
+        with mock.patch("builtins.input", side_effect=lambda *a: next(answers)), \
+             mock.patch.object(cz, "find_tool", return_value="/usr/bin/holehe"), \
+             mock.patch.object(cz.subprocess, "run", return_value=completed), \
+             mock.patch.object(cz, "open_file_default") as opener:
+            rc, out = self.capture(cz.text_menu)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(list((self.results / "holehe").glob("*.pdf"))), 1)
+        self.assertIn("[+] PDF guardado en:", out)
+        opener.assert_not_called()
