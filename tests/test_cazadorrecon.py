@@ -2,6 +2,8 @@
 
 import io
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1668,6 +1670,317 @@ class TestKaliEnsurepipFallback(BaseCase):
     def test_user_bin_dirs_include_home_local_bin(self):
         dirs = cz._user_bin_dirs()
         self.assertIn(Path.home() / ".local" / "bin", dirs)
+
+
+def _pdf_check_structure(testcase, data):
+    """Valida cabecera, %%EOF, startxref y que cada offset de xref apunte a su objeto."""
+    testcase.assertTrue(data.startswith(b"%PDF-1.4"))
+    testcase.assertTrue(data.rstrip().endswith(b"%%EOF"))
+    m = re.search(rb"startxref\s+(\d+)\s+%%EOF", data)
+    testcase.assertIsNotNone(m)
+    xref_pos = int(m.group(1))
+    testcase.assertEqual(data[xref_pos:xref_pos + 4], b"xref")
+    lines = data[xref_pos:].split(b"trailer")[0].split(b"\n")
+    count = int(lines[1].split()[1])
+    entries = lines[2:2 + count]
+    testcase.assertEqual(len(entries), count)
+    for entry in entries:
+        testcase.assertEqual(len(entry) + 1, 20)
+    for i, entry in enumerate(entries[1:], start=1):
+        off = int(entry[:10])
+        testcase.assertTrue(data[off:].startswith(f"{i} 0 obj".encode()), f"offset incorrecto objeto {i}")
+    testcase.assertIn(b"/Root", data[xref_pos:])
+    return count
+
+
+def _pdf_uris(data):
+    return re.findall(rb"/Subtype /Link /Rect \[[^\]]*\] /Border \[0 0 0\] /A << /S /URI /URI \((.*?)\) >>", data)
+
+
+class TestSherlockPdf(BaseCase):
+    def setUp(self):
+        super().setUp()
+        self.pdf_dir = Path(self._tmp.name) / "pdf"
+        self.pdf_dir.mkdir()
+
+    def _gen(self, name, username, urls):
+        path = self.pdf_dir / name
+        cz.write_results_pdf(path, username, urls, generated_at="2026-12-23 06:00:00")
+        return path.read_bytes()
+
+    def _poppler_text(self, path):
+        if not shutil.which("pdftotext"):
+            return None
+        p = subprocess.run(["pdftotext", "-layout", str(path), "-"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stderr.strip(), "")
+        return p.stdout
+
+    def test_single_page_structure_and_links(self):
+        urls = ["https://example.com/usuario", "http://otro.example.org/u/usuario"]
+        data = self._gen("one.pdf", "usuario", urls)
+        _pdf_check_structure(self, data)
+        self.assertEqual(_pdf_uris(data), [u.encode() for u in urls])
+        self.assertIn(b"Pagina 1 de 1", data)
+        if shutil.which("pdfinfo"):
+            p = subprocess.run(["pdfinfo", str(self.pdf_dir / "one.pdf")], capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(p.stderr.strip(), "")
+            self.assertIn("Pages:           1", p.stdout)
+            self.assertIn("PDF version:     1.4", p.stdout)
+            self.assertIn("612 x 792 pts", p.stdout)
+        text = self._poppler_text(self.pdf_dir / "one.pdf")
+        if text is not None:
+            self.assertIn("CazadorRecon v21.0 - Reporte Sherlock", text)
+            self.assertIn("Username: usuario", text)
+            self.assertIn("2026-12-23 06:00:00", text)
+            self.assertIn("Sitios encontrados: 2", text)
+            for u in urls:
+                self.assertIn(u, text)
+
+    def test_multi_page_pagination_and_page_numbers(self):
+        urls = [f"https://sitio{i}.example.com/users/" + "abcdefghij" * 12 + f"/{i}" for i in range(95)]
+        data = self._gen("many.pdf", "muchos", urls)
+        _pdf_check_structure(self, data)
+        pages = data.count(b"/Type /Page ")
+        self.assertGreater(pages, 1)
+        self.assertEqual(len(_pdf_uris(data)), sum(len(cz._wrap_text(u, 10, (612 - 96) - cz.pdf_text_width("95. ", 10))) for u in urls))
+        self.assertIn(f"Pagina {pages} de {pages}".encode(), data)
+        self.assertIn(b"Pagina 1 de " + str(pages).encode(), data)
+        if shutil.which("pdfinfo"):
+            p = subprocess.run(["pdfinfo", str(self.pdf_dir / "many.pdf")], capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn(f"Pages:           {pages}", p.stdout)
+        text = self._poppler_text(self.pdf_dir / "many.pdf")
+        if text is not None:
+            self.assertIn("Sitios encontrados: 95", text)
+            self.assertIn(f"Pagina {pages} de {pages}", text)
+            self.assertEqual(text.count("CazadorRecon v21.0 - Reporte Sherlock"), pages)
+
+    def test_empty_results_message(self):
+        data = self._gen("empty.pdf", "nadie", [])
+        _pdf_check_structure(self, data)
+        self.assertEqual(_pdf_uris(data), [])
+        self.assertIn(b"No se encontraron perfiles publicos para este usuario.", data)
+        text = self._poppler_text(self.pdf_dir / "empty.pdf")
+        if text is not None:
+            self.assertIn("No se encontraron perfiles publicos para este usuario.", text)
+            self.assertIn("Sitios encontrados: 0", text)
+
+    def test_special_characters_escaped_and_no_crash(self):
+        urls = [
+            "https://example.com/a(b)c\\d",
+            "https://ejemplo.com/usuario/ñandú-áéíóú",
+            "https://example.com/\u65e5\u672c\U0001F600?q=1 2",
+        ]
+        data = self._gen("special.pdf", "josé (\\raro) \u2603", urls)
+        _pdf_check_structure(self, data)
+        uris = _pdf_uris(data)
+        self.assertEqual(len(uris), 3)
+        self.assertEqual(uris[0], rb"https://example.com/a\(b\)c\\d")
+        self.assertIn(rb"\303\261", uris[1])  # ñ en UTF-8, escapada en octal
+        self.assertIn(rb"\040", uris[2])  # espacio escapado
+        # Los parentesis del texto visible tambien deben ir escapados.
+        self.assertIn(rb"a\(b\)c\\d", data)
+        text = self._poppler_text(self.pdf_dir / "special.pdf")
+        if text is not None:
+            self.assertIn("ñandú-áéíóú", text)
+            self.assertIn("a(b)c\\d", text)
+
+    def test_pdf_safe_text(self):
+        self.assertEqual(cz.pdf_safe_text("áéíóúñÁÑ"), "áéíóúñÁÑ")
+        self.assertEqual(cz.pdf_safe_text("a\u0301"), "á")
+        self.assertEqual(cz.pdf_safe_text("\u201cx\u201d \u2013"), '"x" -')
+        self.assertNotIn("\n", cz.pdf_safe_text("a\nb\x00c"))
+        cz.pdf_safe_text("\U0001F600\u65e5").encode("latin-1")
+
+    def test_parse_sherlock_output_ignores_summary(self):
+        text = ("https://a.example/u\n\nhttp://b.example/u\n[+] ruido\n"
+                "Total Websites Username Detected On : 2\n")
+        self.assertEqual(cz.parse_sherlock_output(text), ["https://a.example/u", "http://b.example/u"])
+        self.assertEqual(cz.parse_sherlock_output("Total Websites Username Detected On : 0\n"), [])
+
+    def _fake_sherlock(self, rc, content=None, filename="usuario.txt"):
+        out_dir = self.results / "sherlock"
+
+        def run(cmd, **kwargs):
+            if content is not None:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                (out_dir / filename).write_text(content, encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, rc)
+        return run
+
+    def test_sherlock_success_generates_pdf_next_to_txt(self):
+        content = "https://a.example/usuario\nhttps://b.example/usuario\nTotal Websites Username Detected On : 2\n"
+        with mock.patch.object(cz, "find_tool", return_value="/usr/bin/sherlock"), \
+             mock.patch.object(cz.subprocess, "run", side_effect=self._fake_sherlock(0, content)) as run, \
+             mock.patch.object(cz, "open_file_default") as opener:
+            ok, out = self.capture(cz.username_search, "sherlock", "usuario")
+        self.assertTrue(ok)
+        self.assertIn("--txt", run.call_args.args[0])
+        pdf = self.results / "sherlock" / "usuario.pdf"
+        self.assertTrue(pdf.is_file())
+        self.assertTrue((self.results / "sherlock" / "usuario.txt").is_file())
+        data = pdf.read_bytes()
+        _pdf_check_structure(self, data)
+        self.assertEqual(len(_pdf_uris(data)), 2)
+        self.assertIn(f"[OK] Reporte PDF guardado en: {pdf}", out)
+        opener.assert_not_called()  # stdout redirigido: no es una terminal
+
+    def test_sherlock_failure_does_not_generate_pdf(self):
+        content = "https://a.example/usuario\nTotal Websites Username Detected On : 1\n"
+        with mock.patch.object(cz, "find_tool", return_value="/usr/bin/sherlock"), \
+             mock.patch.object(cz.subprocess, "run", side_effect=self._fake_sherlock(1, content)), \
+             mock.patch.object(cz, "open_file_default") as opener:
+            ok, out = self.capture(cz.username_search, "sherlock", "usuario")
+        self.assertFalse(ok)
+        self.assertFalse((self.results / "sherlock" / "usuario.pdf").exists())
+        self.assertNotIn("Reporte PDF", out)
+        opener.assert_not_called()
+
+    def test_sherlock_missing_txt_is_reported(self):
+        with mock.patch.object(cz, "find_tool", return_value="/usr/bin/sherlock"), \
+             mock.patch.object(cz.subprocess, "run", side_effect=self._fake_sherlock(0, None)):
+            ok, out = self.capture(cz.username_search, "sherlock", "usuario")
+        self.assertTrue(ok)
+        self.assertIn("No se encontro el archivo de resultados", out)
+        self.assertFalse(list((self.results / "sherlock").glob("*.pdf")))
+
+    def test_maigret_does_not_get_sherlock_pdf_or_txt_flag(self):
+        with mock.patch.object(cz, "find_tool", return_value="/usr/bin/maigret"), \
+             mock.patch.object(cz.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            ok, out = self.capture(cz.username_search, "maigret", "usuario")
+        self.assertTrue(ok)
+        self.assertNotIn("--txt", run.call_args.args[0])
+        self.assertNotIn("Reporte PDF", out)
+
+    def test_find_sherlock_txt_sanitized_fallback(self):
+        d = self.results / "sherlock"
+        d.mkdir(parents=True)
+        (d / "a_b.txt").write_text("https://x.example/\n", encoding="utf-8")
+        self.assertEqual(cz.find_sherlock_txt(d, "a/b").name, "a_b.txt")
+        (d / "raro.txt").write_text("https://x.example/\n", encoding="utf-8")
+        self.assertIsNone(cz.find_sherlock_txt(d, "../../etc/passwd"))
+
+    def test_help_documents_no_open(self):
+        p = run_cli("--help")
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("--no-open", p.stdout)
+
+
+class TestOpenPdf(BaseCase):
+    def setUp(self):
+        super().setUp()
+        self.pdf = Path(self._tmp.name) / "reporte.pdf"
+        self.pdf.write_bytes(b"%PDF-1.4\n")
+        self._auto = cz.AUTO_OPEN
+        cz.AUTO_OPEN = True
+
+    def tearDown(self):
+        cz.AUTO_OPEN = self._auto
+        super().tearDown()
+
+    @staticmethod
+    def _which(available):
+        return lambda name: f"/usr/bin/{name}" if name in available else None
+
+    def _open(self, available, env=None, system="Linux"):
+        env = dict(env or {})
+        with mock.patch.dict(os.environ, env), \
+             mock.patch.object(cz.shutil, "which", side_effect=self._which(available)), \
+             mock.patch("platform.system", return_value=system), \
+             mock.patch.object(cz.subprocess, "Popen") as popen:
+            for var in ("DISPLAY", "WAYLAND_DISPLAY", "TERMUX_VERSION"):
+                if var not in env:
+                    os.environ.pop(var, None)
+            name, out = self.capture(cz.open_file_default, self.pdf)
+        return name, out, popen
+
+    def test_prefers_termux_open_non_blocking(self):
+        name, out, popen = self._open({"termux-open", "xdg-open"}, {"DISPLAY": ":0"})
+        self.assertEqual(name, "termux-open")
+        cmd = popen.call_args.args[0]
+        self.assertEqual(cmd, ["/usr/bin/termux-open", str(self.pdf)])
+        self.assertFalse(popen.call_args.kwargs.get("shell", False))
+        self.assertTrue(popen.call_args.kwargs.get("start_new_session"))
+        self.assertEqual(popen.call_args.kwargs.get("stdout"), subprocess.DEVNULL)
+
+    def test_xdg_open_only_with_display(self):
+        name, out, popen = self._open({"xdg-open"}, {"DISPLAY": ":0"})
+        self.assertEqual(name, "xdg-open")
+        name, out, popen = self._open({"xdg-open"}, {"WAYLAND_DISPLAY": "wayland-0"})
+        self.assertEqual(name, "xdg-open")
+        name, out, popen = self._open({"xdg-open"}, {})
+        self.assertIsNone(name)
+        popen.assert_not_called()
+        self.assertIn(str(self.pdf), out)
+        self.assertIn("Abrelo manualmente", out)
+
+    def test_macos_open(self):
+        name, out, popen = self._open({"open"}, {}, system="Darwin")
+        self.assertEqual(name, "open")
+        self.assertEqual(popen.call_args.args[0], ["/usr/bin/open", str(self.pdf)])
+
+    def test_headless_android_hint(self):
+        with mock.patch.object(cz, "_is_android_or_nethunter", return_value=True):
+            name, out, popen = self._open({"xdg-open"}, {})
+        self.assertIsNone(name)
+        popen.assert_not_called()
+        self.assertIn("termux-open", out)
+        self.assertIn("/sdcard/Download/", out)
+
+    def test_oserror_handled(self):
+        with mock.patch.object(cz.shutil, "which", side_effect=self._which({"termux-open"})), \
+             mock.patch.object(cz.subprocess, "Popen", side_effect=OSError("boom")):
+            name, out = self.capture(cz.open_file_default, self.pdf)
+        self.assertIsNone(name)
+        self.assertIn("No se pudo abrir el PDF", out)
+
+    def _export(self, isatty, argv_no_open=False, env=None):
+        d = self.results / "sherlock"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "usuario.txt").write_text("https://a.example/usuario\nTotal Websites Username Detected On : 1\n",
+                                       encoding="utf-8")
+        stdout = mock.Mock()
+        stdout.isatty.return_value = isatty
+        stdout.write = lambda s: buf.write(s)
+        buf = io.StringIO()
+        cz.AUTO_OPEN = not argv_no_open
+        with mock.patch.dict(os.environ, env or {}), \
+             mock.patch.object(cz.sys, "stdout", stdout), \
+             mock.patch.object(cz, "open_file_default", return_value="termux-open") as opener:
+            if not env or "CAZADOR_NO_OPEN" not in env:
+                os.environ.pop("CAZADOR_NO_OPEN", None)
+            pdf = cz.export_sherlock_pdf("usuario", d)
+        return pdf, opener, buf.getvalue()
+
+    def test_auto_open_when_tty(self):
+        pdf, opener, out = self._export(True)
+        self.assertTrue(pdf.is_file())
+        opener.assert_called_once_with(pdf)
+        self.assertIn("[+] Abriendo PDF con termux-open...", out)
+
+    def test_no_auto_open_when_not_tty(self):
+        pdf, opener, out = self._export(False)
+        opener.assert_not_called()
+        self.assertIn("Reporte PDF guardado", out)
+
+    def test_no_auto_open_with_flag(self):
+        pdf, opener, out = self._export(True, argv_no_open=True)
+        opener.assert_not_called()
+
+    def test_no_auto_open_with_env(self):
+        pdf, opener, out = self._export(True, env={"CAZADOR_NO_OPEN": "1"})
+        opener.assert_not_called()
+
+    def test_main_no_open_flag_sets_auto_open(self):
+        with mock.patch.object(cz, "text_menu", return_value=0), \
+             mock.patch.object(cz, "should_play_animation", return_value=False):
+            self.capture(cz.main, ["--no-open"])
+            self.assertFalse(cz.AUTO_OPEN)
+            cz.AUTO_OPEN = True
+            self.capture(cz.main, [])
+            self.assertTrue(cz.AUTO_OPEN)
 
 
 if __name__ == "__main__":

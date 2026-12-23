@@ -680,9 +680,16 @@ def username_search(tool, username):
         return False
     out_dir = ensure_results_dir(tool)
     args = [username, "--timeout", "15", "--folderoutput", str(out_dir)]
+    if tool == "sherlock":
+        # Sherlock 0.16+ no crea el .txt por defecto; --txt lo habilita para generar el PDF.
+        args.append("--txt")
     print(f"\n[+] Ejecutando {tool} para: {username}", flush=True)
+    started_at = datetime.now().timestamp()
     rc = run_external(tool, args)
-    return report_result(tool, rc, out_dir)
+    ok = report_result(tool, rc, out_dir)
+    if ok and tool == "sherlock":
+        export_sherlock_pdf(username, out_dir, started_at)
+    return ok
 
 
 def holehe_lookup(email):
@@ -1513,6 +1520,424 @@ def text_menu():
 
 
 # ---------------------------------------------------------------------------
+# Reporte PDF de Sherlock (PDF 1.4 generado solo con la biblioteca estandar)
+# ---------------------------------------------------------------------------
+
+PDF_PAGE_W = 612.0
+PDF_PAGE_H = 792.0
+PDF_MARGIN = 48.0
+PDF_FOOTER_Y = 30.0
+PDF_BOTTOM = 52.0  # limite inferior del contenido (encima del pie de pagina)
+
+AUTO_OPEN = True  # se desactiva con --no-open
+
+# Anchos de Helvetica / Helvetica-Bold (unidades por 1000) para ASCII 32..126.
+_HELV_W = (
+    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
+    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+    1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+    333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
+    556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+)
+_HELV_BOLD_W = (
+    278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278,
+    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611,
+    975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556,
+    333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611,
+    611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584,
+)
+
+_PDF_TRANSLIT = {
+    "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-",
+    "\u2026": "...", "\u2022": "*", "\u00a0": " ", "\u20ac": "EUR", "\t": "    ",
+}
+
+
+def pdf_safe_text(value):
+    """Convierte texto a una cadena segura para fuentes PDF estandar (WinAnsi/Latin-1)."""
+    import unicodedata
+
+    text = unicodedata.normalize("NFC", str(value if value is not None else ""))
+    out = []
+    for ch in text:
+        if ch in _PDF_TRANSLIT:
+            out.append(_PDF_TRANSLIT[ch])
+            continue
+        code = ord(ch)
+        if 32 <= code < 127 or 160 <= code <= 255:
+            out.append(ch)
+            continue
+        if code < 32 or code == 127:
+            continue
+        decomposed = unicodedata.normalize("NFKD", ch)
+        base = "".join(c for c in decomposed if not unicodedata.combining(c))
+        base = "".join(c for c in base if 32 <= ord(c) < 127 or 160 <= ord(c) <= 255)
+        out.append(base if base else "?")
+    return "".join(out)
+
+
+def _pdf_escape(text):
+    return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def pdf_text_width(text, size, bold=False):
+    """Ancho aproximado (pt) de un texto ya saneado en Helvetica."""
+    import unicodedata
+
+    table = _HELV_BOLD_W if bold else _HELV_W
+    total = 0
+    for ch in text:
+        code = ord(ch)
+        if 32 <= code <= 126:
+            total += table[code - 32]
+            continue
+        base = "".join(c for c in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(c))
+        if len(base) == 1 and 32 <= ord(base) <= 126:
+            total += table[ord(base) - 32]
+        else:
+            total += 556
+    return total * size / 1000.0
+
+
+def _wrap_text(text, size, max_width, bold=False):
+    """Parte un texto en lineas que caben en max_width (corta palabras largas)."""
+    if not text:
+        return [""]
+    lines = []
+    current = ""
+    for ch in text:
+        if pdf_text_width(current + ch, size, bold) <= max_width or not current:
+            current += ch
+        else:
+            # Preferir cortar en el ultimo separador para URLs largas.
+            cut = max(current.rfind("/"), current.rfind("-"), current.rfind("_"), current.rfind("."))
+            if cut >= len(current) // 2:
+                lines.append(current[:cut + 1])
+                current = current[cut + 1:] + ch
+            else:
+                lines.append(current)
+                current = ch
+    lines.append(current)
+    return lines
+
+
+def _pdf_num(value):
+    return f"{value:.2f}".rstrip("0").rstrip(".")
+
+
+class _PdfDoc:
+    """Documento PDF minimo: paginas, texto, rectangulos y anotaciones de enlace."""
+
+    def __init__(self):
+        self.pages = []  # lista de dicts {"ops": [...], "annots": [...]}
+        self.new_page()
+
+    def new_page(self):
+        self.pages.append({"ops": [], "annots": []})
+        return len(self.pages) - 1
+
+    @property
+    def page(self):
+        return self.pages[-1]
+
+    def rect(self, x, y, w, h, color, page=None):
+        ops = self.pages[page]["ops"] if page is not None else self.page["ops"]
+        ops.append(f"{_pdf_num(color[0])} {_pdf_num(color[1])} {_pdf_num(color[2])} rg "
+                   f"{_pdf_num(x)} {_pdf_num(y)} {_pdf_num(w)} {_pdf_num(h)} re f")
+
+    def line(self, x1, y1, x2, y2, color, width=0.6, page=None):
+        ops = self.pages[page]["ops"] if page is not None else self.page["ops"]
+        ops.append(f"{_pdf_num(color[0])} {_pdf_num(color[1])} {_pdf_num(color[2])} RG "
+                   f"{_pdf_num(width)} w {_pdf_num(x1)} {_pdf_num(y1)} m {_pdf_num(x2)} {_pdf_num(y2)} l S")
+
+    def text(self, x, y, text, size=10, bold=False, color=(0, 0, 0), page=None):
+        safe = pdf_safe_text(text)
+        font = "/F2" if bold else "/F1"
+        data = _pdf_escape(safe).encode("latin-1", errors="replace").decode("latin-1")
+        ops = self.pages[page]["ops"] if page is not None else self.page["ops"]
+        ops.append(f"BT {font} {_pdf_num(size)} Tf {_pdf_num(color[0])} {_pdf_num(color[1])} "
+                   f"{_pdf_num(color[2])} rg {_pdf_num(x)} {_pdf_num(y)} Td ({data}) Tj ET")
+
+    def link(self, rect, uri, page=None):
+        target = self.pages[page] if page is not None else self.page
+        target["annots"].append((rect, uri))
+
+    @staticmethod
+    def _uri_string(uri):
+        raw = str(uri).encode("utf-8", errors="replace")
+        out = []
+        for b in raw:
+            ch = chr(b)
+            if ch in "\\()":
+                out.append("\\" + ch)
+            elif b < 33 or b > 126:
+                out.append(f"\\{b:03o}")
+            else:
+                out.append(ch)
+        return "".join(out)
+
+    def build(self, title=None):
+        objects = []  # bytes por objeto (indice 0 = objeto 1)
+
+        def add(obj_bytes):
+            objects.append(obj_bytes)
+            return len(objects)
+
+        catalog_id = add(b"")  # reservado
+        pages_id = add(b"")
+        font1 = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+        font2 = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+        info_id = add(b"<< /Producer (CazadorRecon v" + VERSION.encode("ascii") + b") /Title ("
+                      + _pdf_escape(pdf_safe_text(title or "CazadorRecon")).encode("latin-1", "replace") + b") >>")
+
+        page_ids = []
+        for pg in self.pages:
+            stream = ("\n".join(pg["ops"]) + "\n").encode("latin-1", errors="replace")
+            content_id = add(b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"endstream")
+            annot_ids = []
+            for (x1, y1, x2, y2), uri in pg["annots"]:
+                rect = " ".join(_pdf_num(v) for v in (x1, y1, x2, y2))
+                annot = (f"<< /Type /Annot /Subtype /Link /Rect [{rect}] /Border [0 0 0] "
+                         f"/A << /S /URI /URI ({self._uri_string(uri)}) >> >>")
+                annot_ids.append(add(annot.encode("latin-1", errors="replace")))
+            annots = ""
+            if annot_ids:
+                annots = " /Annots [" + " ".join(f"{i} 0 R" for i in annot_ids) + "]"
+            page_obj = (f"<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 {_pdf_num(PDF_PAGE_W)} "
+                        f"{_pdf_num(PDF_PAGE_H)}] /Resources << /Font << /F1 {font1} 0 R /F2 {font2} 0 R >> >> "
+                        f"/Contents {content_id} 0 R{annots} >>")
+            page_ids.append(add(page_obj.encode("latin-1")))
+
+        objects[catalog_id - 1] = f"<< /Type /Catalog /Pages {pages_id} 0 R >>".encode()
+        kids = " ".join(f"{i} 0 R" for i in page_ids)
+        objects[pages_id - 1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>".encode()
+
+        out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+        offsets = []
+        for idx, body in enumerate(objects, start=1):
+            offsets.append(len(out))
+            out += f"{idx} 0 obj\n".encode() + body + b"\nendobj\n"
+        xref_pos = len(out)
+        out += f"xref\n0 {len(objects) + 1}\n".encode()
+        out += b"0000000000 65535 f \n"
+        for off in offsets:
+            out += f"{off:010d} 00000 n \n".encode()
+        out += (f"trailer\n<< /Size {len(objects) + 1} /Root {catalog_id} 0 R /Info {info_id} 0 R >>\n"
+                f"startxref\n{xref_pos}\n%%EOF\n").encode()
+        return bytes(out)
+
+
+_SHERLOCK_SUMMARY = re.compile(r"^Total Websites Username Detected On\s*:", re.IGNORECASE)
+
+
+def parse_sherlock_output(text):
+    """Extrae las URLs encontradas del .txt de Sherlock (ignora la linea de resumen final)."""
+    urls = []
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or _SHERLOCK_SUMMARY.match(line):
+            continue
+        if line.lower().startswith(("http://", "https://")):
+            urls.append(line)
+    return urls
+
+
+def write_results_pdf(path, username, urls, generated_at=None):
+    """
+    Genera un PDF 1.4 (sin dependencias externas) con los resultados de Sherlock.
+    Cada URL http(s) es un enlace clicable. Devuelve la ruta escrita.
+    """
+    path = Path(path)
+    urls = [str(u).strip() for u in (urls or []) if str(u).strip()]
+    generated_at = generated_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    username = str(username)
+    doc = _PdfDoc()
+    dark = (0.10, 0.14, 0.20)
+    accent = (0.85, 0.45, 0.10)
+    gray = (0.40, 0.40, 0.40)
+    link_color = (0.05, 0.30, 0.70)
+    left = PDF_MARGIN
+    right = PDF_PAGE_W - PDF_MARGIN
+    usable = right - left
+
+    def header_first():
+        top = PDF_PAGE_H
+        doc.rect(0, top - 78, PDF_PAGE_W, 78, dark)
+        doc.rect(0, top - 82, PDF_PAGE_W, 4, accent)
+        doc.text(left, top - 36, f"CazadorRecon v{VERSION} - Reporte Sherlock", 18, bold=True, color=(1, 1, 1))
+        doc.text(left, top - 60, f"Username: {username}", 12, color=(0.92, 0.92, 0.92))
+        y = top - 104
+        doc.text(left, y, f"Fecha: {generated_at}", 10, color=gray)
+        total_txt = f"Sitios encontrados: {len(urls)}"
+        doc.text(right - pdf_text_width(total_txt, 10, True), y, total_txt, 10, bold=True)
+        y -= 10
+        doc.line(left, y, right, y, accent, 1.0)
+        return y - 22
+
+    def header_next(page_index):
+        top = PDF_PAGE_H
+        doc.rect(0, top - 34, PDF_PAGE_W, 34, dark)
+        doc.rect(0, top - 37, PDF_PAGE_W, 3, accent)
+        title = pdf_safe_text(f"CazadorRecon v{VERSION} - Reporte Sherlock - {username}")
+        doc.text(left, top - 22, title, 11, bold=True, color=(1, 1, 1))
+        return top - 37 - 24
+
+    y = header_first()
+    size = 10
+    line_h = 14
+
+    if not urls:
+        doc.text(left, y, "No se encontraron perfiles publicos para este usuario.", 11)
+    for idx, url in enumerate(urls, start=1):
+        prefix = f"{idx}. "
+        prefix_w = pdf_text_width(prefix, size)
+        safe_url = pdf_safe_text(url)
+        parts = _wrap_text(safe_url, size, usable - prefix_w)
+        is_link = url.lower().startswith(("http://", "https://"))
+        for part_i, part in enumerate(parts):
+            if y < PDF_BOTTOM:
+                doc.new_page()
+                y = header_next(len(doc.pages) - 1)
+            if part_i == 0:
+                doc.text(left, y, prefix, size, color=gray)
+            x = left + prefix_w
+            doc.text(x, y, part, size, color=link_color if is_link else (0, 0, 0))
+            w = pdf_text_width(part, size)
+            if is_link:
+                doc.line(x, y - 1.5, x + w, y - 1.5, link_color, 0.4)
+                doc.link((x, y - 3, x + w, y + size), url)
+            y -= line_h
+        y -= 2
+
+    total_pages = len(doc.pages)
+    for i in range(total_pages):
+        doc.line(left, PDF_FOOTER_Y + 12, right, PDF_FOOTER_Y + 12, (0.75, 0.75, 0.75), 0.5, page=i)
+        doc.text(left, PDF_FOOTER_Y, f"CazadorRecon v{VERSION}", 8, color=gray, page=i)
+        label = f"Pagina {i + 1} de {total_pages}"
+        doc.text(right - pdf_text_width(label, 8), PDF_FOOTER_Y, label, 8, color=gray, page=i)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(doc.build(title=f"CazadorRecon v{VERSION} - Reporte Sherlock - {username}"))
+    return path
+
+
+def find_sherlock_txt(out_dir, username, started_at=None):
+    """Localiza el .txt que Sherlock escribio para el username."""
+    out_dir = Path(out_dir)
+    candidates = [out_dir / f"{username}.txt", out_dir / f"{sanitize_filename(username, 'sherlock')}.txt"]
+    for cand in candidates:
+        try:
+            resolved = cand.resolve()
+            if out_dir.resolve() in resolved.parents and cand.is_file():
+                return cand
+        except (OSError, ValueError):
+            continue
+    # Respaldo: el .txt mas reciente creado durante esta ejecucion.
+    try:
+        txts = [p for p in out_dir.glob("*.txt") if p.is_file()]
+    except OSError:
+        return None
+    if started_at is None:
+        return None
+    txts = [p for p in txts if p.stat().st_mtime >= started_at - 1]
+    # Solo si hay exactamente un candidato; si no, no adivinamos.
+    if len(txts) == 1:
+        return txts[0]
+    return None
+
+
+def _auto_open_allowed():
+    if not AUTO_OPEN:
+        return False
+    if (os.environ.get("CAZADOR_NO_OPEN") or "").strip().lower() not in ("", "0", "false", "no", "off"):
+        return False
+    try:
+        return bool(sys.stdout.isatty())
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def _is_android_or_nethunter():
+    if os.environ.get("TERMUX_VERSION") or "com.termux" in (os.environ.get("PREFIX") or ""):
+        return True
+    if os.environ.get("KALI_NETHUNTER") or Path("/data/data/com.termux").exists():
+        return True
+    try:
+        return "android" in os.uname().release.lower()
+    except (AttributeError, OSError):
+        return False
+
+
+def open_file_default(path):
+    """
+    Abre un archivo con el visor por defecto sin bloquear y sin shell.
+    Devuelve el nombre del abridor usado, o None si no se pudo/no hay visor.
+    """
+    import platform
+
+    path = Path(path)
+    opener = None
+    name = None
+    termux_open = shutil.which("termux-open")
+    if termux_open:
+        opener, name = termux_open, "termux-open"
+    else:
+        xdg = shutil.which("xdg-open")
+        system = platform.system()
+        if xdg and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            opener, name = xdg, "xdg-open"
+        elif system == "Darwin" and shutil.which("open"):
+            opener, name = shutil.which("open"), "open"
+        elif system == "Windows" and hasattr(os, "startfile"):
+            try:
+                os.startfile(str(path))  # noqa: S606 - API de Windows, sin shell
+                return "startfile"
+            except OSError as e:
+                print(f"[!] No se pudo abrir el PDF: {e}")
+                return None
+    if not opener:
+        print(f"[i] No hay visor disponible para abrir el PDF automaticamente. Abrelo manualmente: {path}")
+        if _is_android_or_nethunter():
+            print(f"    En Android puedes abrirlo desde Termux con: termux-open \"{path}\"")
+            print(f"    o copiarlo a Descargas: cp \"{path}\" /sdcard/Download/")
+        return None
+    try:
+        subprocess.Popen([opener, str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        print(f"[!] No se pudo abrir el PDF con {name}: {e}")
+        return None
+    return name
+
+
+def export_sherlock_pdf(username, out_dir, started_at=None):
+    """Genera results/sherlock/<username>.pdf a partir del .txt de Sherlock y lo abre si se permite."""
+    out_dir = Path(out_dir)
+    txt = find_sherlock_txt(out_dir, username, started_at)
+    if txt is None:
+        print(f"[!] No se encontro el archivo de resultados de Sherlock en {out_dir}; no se genero el PDF.")
+        return None
+    try:
+        text = txt.read_text(encoding="utf-8", errors="replace")
+        urls = parse_sherlock_output(text)
+        pdf_path = out_dir / f"{txt.stem}.pdf"
+        if out_dir.resolve() not in pdf_path.resolve().parents:
+            pdf_path = out_dir / f"{sanitize_filename(username, 'sherlock')}.pdf"
+        write_results_pdf(pdf_path, username, urls)
+    except (OSError, ValueError) as e:
+        print(f"[!] No se pudo generar el reporte PDF: {e}")
+        return None
+    print(f"[OK] Reporte PDF guardado en: {pdf_path} ({len(urls)} sitio(s))")
+    if _auto_open_allowed():
+        opener = open_file_default(pdf_path)
+        if opener:
+            print(f"[+] Abriendo PDF con {opener}...")
+    return pdf_path
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -1536,6 +1961,8 @@ def build_parser():
                         help="WhatsApp OSINT: datos del numero y enlaces wa.me para verificar manualmente")
     parser.add_argument("--no-anim", action="store_true",
                         help="no muestra la animacion de inicio del menu interactivo")
+    parser.add_argument("--no-open", action="store_true",
+                        help="no abre automaticamente el reporte PDF al terminar Sherlock")
     parser.add_argument("--anim", action="store_true",
                         help="muestra la animacion de inicio una vez y sale")
     return parser
@@ -1551,6 +1978,8 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     global AUTO_INSTALL
     AUTO_INSTALL = not args.no_auto_install
+    global AUTO_OPEN
+    AUTO_OPEN = not args.no_open
     try:
         if args.anim:
             play_hunter_animation()

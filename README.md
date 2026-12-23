@@ -90,6 +90,7 @@ python cazadorrecon.py --no-anim                    # abre el menu sin la animac
 python cazadorrecon.py --version
 python cazadorrecon.py --help
 python cazadorrecon.py --no-auto-install   # no instala herramientas faltantes automaticamente
+python cazadorrecon.py --no-open           # no abre automaticamente el PDF de Sherlock
 ```
 
 En el menu interactivo, `Ctrl+C` o el fin de la entrada (EOF) cierran el programa limpiamente.
@@ -98,7 +99,7 @@ En el menu interactivo, `Ctrl+C` o el fin de la entrada (EOF) cierran el program
 
 | Opcion | Herramienta | Estado | Resultados |
 |---|---|---|---|
-| 1 | Sherlock | Se instala solo si falta (`sherlock`) | `results/sherlock/` |
+| 1 | Sherlock | Se instala solo si falta (`sherlock`) | `results/sherlock/<username>.txt` y reporte `<username>.pdf` |
 | 2 | Maigret | Se instala solo si falta (`maigret`) | `results/maigret/` |
 | 3 | Holehe (email) | Se instala solo si falta (`holehe`) | `results/holehe/` |
 | 4 | WhatsApp OSINT | Implementado (`phonenumbers` + enlaces `wa.me`; no confirma si el numero tiene cuenta) | `results/whatsapp/` |
@@ -151,6 +152,19 @@ Acepta `usuario`, `@usuario` o `https://t.me/usuario` (4-32 caracteres: letras, 
 ## WhatsApp OSINT (opcion 4)
 
 Valida el numero con `phonenumbers` (se instala solo si falta) y muestra E.164, formato internacional en digitos, pais/region, ubicacion, operadora, tipo de linea, validez y zona horaria. Genera los enlaces `https://wa.me/<digitos>` y `https://api.whatsapp.com/send?phone=<digitos>` para verificarlo manualmente, y consulta la pagina publica de `api.whatsapp.com` solo para mostrar su codigo HTTP y titulo. Esa pagina responde igual para cualquier numero, por eso el estado siempre aparece como **NO VERIFICADO**: WhatsApp no confirma publicamente si un numero tiene cuenta sin sesion autenticada o API oficial/de terceros. El reporte se guarda en `results/whatsapp/`.
+
+## Reporte PDF de Sherlock (opcion 1)
+
+Cuando Sherlock termina correctamente, CazadorRecon lee `results/sherlock/<username>.txt`, genera `results/sherlock/<username>.pdf` junto a el y muestra `[OK] Reporte PDF guardado en: <ruta>`. El PDF se crea solo con la biblioteca estandar de Python (PDF 1.4, sin reportlab ni fpdf), asi que funciona en Termux y Kali NetHunter sin instalar nada extra.
+
+- Encabezado: `CazadorRecon v21.0 - Reporte Sherlock`, username, fecha y hora, y total de sitios encontrados.
+- Cada URL encontrada aparece en su propia linea (las muy largas se parten) como enlace clicable. La linea final de resumen de Sherlock (`Total Websites Username Detected On : N`) no se cuenta.
+- Si hay muchos resultados se agregan paginas automaticamente, con `Pagina X de Y` al pie.
+- Sin resultados: `No se encontraron perfiles publicos para este usuario.`
+- Si Sherlock termina con error no se genera ni se abre ningun PDF.
+- Sherlock se ejecuta con `--txt` porque desde la version 0.16 no guarda el `.txt` por defecto.
+
+Apertura automatica: solo si la salida es una terminal interactiva y no se uso `--no-open` ni `CAZADOR_NO_OPEN=1`. Se usa `termux-open` si existe (Termux); si no, `xdg-open` solo cuando hay entorno grafico (`DISPLAY` o `WAYLAND_DISPLAY`); en macOS `open` y en Windows el visor por defecto. Se lanza en segundo plano, sin bloquear el menu. En una terminal sin visor (por ejemplo Kali NetHunter sin pantalla) se muestra la ruta del PDF y, en Android, como abrirlo desde Termux con `termux-open <ruta>` o copiarlo a `/sdcard/Download/`.
 
 ## Otras herramientas recomendadas
 

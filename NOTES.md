@@ -155,6 +155,18 @@ Cambios en las pruebas:
 - `BaseCase` reinicia `_VENV_FAILED` y `_PIP_USER_FALLBACK` entre pruebas.
 - Nuevas pruebas (`TestKaliEnsurepipFallback`): nombre versionado `pythonX.Y-venv`, limpieza del `./.venv` a medias y sin reintentos, respaldo con virtualenv, respaldo `pip install --user --break-system-packages`, site-packages de usuario y busqueda en `~/.local/bin`.
 
+## Reporte PDF de Sherlock (actualizacion posterior)
+
+Pedido del usuario: que los resultados de Sherlock se abran en PDF al terminar.
+
+- **PDF sin dependencias:** `write_results_pdf()` genera PDF 1.4 a mano (objetos, xref con offsets reales, trailer, `startxref`) con fuentes estandar Helvetica/Helvetica-Bold y `WinAnsiEncoding`. Tamano carta, margenes de 48 pt, encabezado con barra oscura y linea de acento en la pagina 1, encabezado compacto en las siguientes y pie `Pagina X de Y`.
+- **Enlaces clicables:** cada fragmento de URL `http://`/`https://` lleva una anotacion `/Subtype /Link` con `/A << /S /URI ... >>`. Los caracteres no ASCII de la URI se codifican en UTF-8 y se escapan en octal.
+- **Texto seguro:** `pdf_safe_text()` conserva Latin-1 (acentos y ñ), compone con NFC, translitera otros caracteres con NFKD y reemplaza lo imposible por `?`; `\`, `(` y `)` se escapan.
+- **Lectura del `.txt`:** Sherlock 0.16 trae `--txt` desactivado por defecto, por lo que antes no existia `results/sherlock/<username>.txt`. Ahora Sherlock se ejecuta con `--txt` (Maigret no cambia). `parse_sherlock_output()` ignora la linea `Total Websites Username Detected On : N`. `find_sherlock_txt()` prueba `<username>.txt`, luego el nombre sanitizado y, como respaldo, el unico `.txt` creado durante esa ejecucion.
+- **Apertura:** `open_file_default()` prueba `termux-open`, `xdg-open` (solo con `DISPLAY`/`WAYLAND_DISPLAY`), `open` en macOS y `os.startfile` en Windows; usa `subprocess.Popen([...])` sin shell, con salida a `DEVNULL` y `start_new_session=True`, y captura `OSError`. Sin visor muestra la ruta y un consejo para Android/NetHunter. Solo se intenta si stdout es una terminal, sin `--no-open` y sin `CAZADOR_NO_OPEN`.
+- Si Sherlock falla (`rc != 0`) no se genera PDF. Si falta el `.txt` o falla la escritura se avisa sin traceback.
+- Pruebas nuevas: `TestSherlockPdf` y `TestOpenPdf` (estructura y offsets xref, enlaces, varias paginas, vacio, caracteres especiales, exito/fallo de Sherlock, orden de abridores, TTY, `--no-open`, `CAZADOR_NO_OPEN`, `OSError`; verificacion con `pdfinfo`/`pdftotext` si estan instalados).
+
 ## Roadmap sugerido
 1. (Hecho) WhatsApp OSINT y Telegram OSINT implementados.
 2. Agregar flags CLI directos para las demas herramientas (`--sherlock`, `--maigret`, `--holehe`, `--tiktok`) para uso sin menu.
