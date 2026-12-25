@@ -243,3 +243,13 @@ Pedido del usuario: en Info de Telefono y PhoneInfoga faltaban operador, estado/
 - **Spy Dialer:** `format_spydialer_section()` muestra `https://www.spydialer.com/` y el numero `XXX-XXX-XXXX` solo para `+1` + 10 digitos. No hay scraping. El enlace va solo en su linea para que `write_text_pdf()` lo convierta en enlace clicable.
 - **Integracion:** `phone_extra_sections()` se agrega en `phone_lookup()` solo cuando `save=True` (asi WhatsApp OSINT, que usa `save=False`, no cambia ni gasta creditos) y en `run_phoneinfoga()` despues de la salida de PhoneInfoga, solo si termino bien. Se incluye en pantalla, `.txt` y PDF.
 - Pruebas nuevas: `TestVeriphoneLookup`, `TestSpyDialerLink`, `TestPhoneExtrasIntegration` (simuladas, sin red).
+
+## Clave de Veriphone pedida una sola vez (actualizacion posterior)
+
+Pedido del usuario: que la clave de Veriphone se pida una sola vez antes de usar la app, y que no se suba a GitHub.
+
+- **Donde se guarda:** `cazador_config_dir()` usa `$CAZADOR_CONFIG_DIR` (para pruebas), si no `$XDG_CONFIG_HOME/cazadorrecon`, si no `~/.config/cazadorrecon`. Archivo `config.json` con `{"veriphone_api_key": "...", "veriphone_prompted": true}`. Carpeta `0700`, archivo `0600` (chmod de mejor esfuerzo), escritura atomica con temporal + `os.replace`. `.gitignore` ahora incluye `config.json` por si acaso.
+- **Prioridad:** `get_veriphone_api_key()` usa `VERIPHONE_API_KEY` si no esta vacia, luego la clave guardada, luego vacio. `veriphone_lookup()` usa esta funcion y sigue enviando la clave solo en `Authorization: Bearer` y redactandola de errores.
+- **Aviso unico:** `maybe_prompt_veriphone_key_once()` solo pregunta si stdin y stdout son terminal, si no hay `VERIPHONE_API_KEY` y si no se pregunto antes (`veriphone_prompted: true` o clave guardada). Lee con `getpass.getpass` (oculta). Enter vacio = omitir y guardar `veriphone_prompted: true`. Ctrl+C / EOF = cancelar sin guardar nada ni tocar una clave existente. Se llama desde `main()` antes del menu interactivo y antes de `--phone` / `--phoneinfoga`; no con `--help`, `--version` ni otras herramientas.
+- **`--set-veriphone-key`:** llama con `force=True`; vuelve a preguntar aunque ya se haya preguntado. Enter vacio borra la clave guardada y deja `veriphone_prompted: true`.
+- **Pruebas:** si `unittest` esta cargado y no hay `CAZADOR_CONFIG_DIR`, el aviso automatico se omite para que las pruebas existentes nunca pregunten ni toquen `~/.config` real. Pruebas nuevas: `TestVeriphoneKeyConfig`, `TestExistingTestsDoNotTouchRealConfig` (aisladas con `CAZADOR_CONFIG_DIR` temporal).

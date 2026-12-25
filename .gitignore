@@ -9,3 +9,4 @@ proxies.txt
 .env
 bin/
 cazador-resultados/
+config.json

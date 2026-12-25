@@ -4903,7 +4903,7 @@ class TestPhoneExtrasIntegration(BaseCase):
         with mock.patch.dict(os.environ, {"VERIPHONE_API_KEY": ""}), \
              mock.patch.object(cz, "_veriphone_request", side_effect=AssertionError("sin red")):
             _, out = self.capture(cz.phone_lookup, "+525555550123", want_pdf=True)
-        self.assertIn("VERIPHONE_API_KEY no definida", out)
+        self.assertIn("Veriphone: no hay clave guardada", out)
         self.assertIn("Ciudad de M", out)
         self.assertNotIn("spydialer.com", out)
         self.assertIn("solo cubre numeros de EE. UU.", out)
@@ -4961,7 +4961,7 @@ class TestPhoneExtrasIntegration(BaseCase):
              mock.patch.object(cz, "_veriphone_request", side_effect=AssertionError("sin red")):
             ok, out = self.run_pi("+525555550123", want_pdf=False)
         self.assertTrue(ok)
-        self.assertIn("VERIPHONE_API_KEY no definida", out)
+        self.assertIn("Veriphone: no hay clave guardada", out)
         self.assertNotIn("spydialer.com", out)
         self.assertEqual(self.pdfs(), [])
 
@@ -4985,7 +4985,7 @@ class TestPhoneExtrasIntegration(BaseCase):
                     pass
                 self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
                 self.assertIn("Spy Dialer", p.stdout)
-                self.assertIn("VERIPHONE_API_KEY no definida", p.stdout)
+                self.assertIn("Veriphone: no hay clave guardada", p.stdout)
                 pdf_dir = env_results.parent / "cazador-resultados"
                 found = list(pdf_dir.glob("*.pdf")) if pdf_dir.exists() else []
                 if expect_pdf:
@@ -4994,3 +4994,250 @@ class TestPhoneExtrasIntegration(BaseCase):
                     self.assertEqual(found, [])
                 for f in found:
                     f.unlink()
+
+
+# ---------------------------------------------------------------------------
+# Clave de Veriphone pedida una sola vez y guardada fuera del repositorio
+# ---------------------------------------------------------------------------
+
+SAVED_VP_KEY = "fake-veriphone-key"
+
+
+class _ConfigBase(BaseCase):
+    def setUp(self):
+        super().setUp()
+        self.cfg_dir = Path(self._tmp.name) / "xdg" / "cazadorrecon"
+        self._cfg_env = mock.patch.dict(os.environ, {"CAZADOR_CONFIG_DIR": str(self.cfg_dir),
+                                                     "VERIPHONE_API_KEY": ""})
+        self._cfg_env.start()
+        self._home_cfg = Path.home() / ".config" / "cazadorrecon"
+        self._home_existed = self._home_cfg.exists()
+
+    def tearDown(self):
+        self._cfg_env.stop()
+        # Nunca se debe tocar el ~/.config real durante las pruebas.
+        self.assertEqual(self._home_cfg.exists(), self._home_existed)
+        super().tearDown()
+
+    @property
+    def cfg_file(self):
+        return self.cfg_dir / "config.json"
+
+    def read_cfg(self):
+        return json.loads(self.cfg_file.read_text(encoding="utf-8"))
+
+    def prompt(self, answers, force=False, tty=True):
+        calls = []
+
+        def fake_getpass(prompt=""):
+            calls.append(prompt)
+            ans = answers.pop(0)
+            if isinstance(ans, BaseException):
+                raise ans
+            return ans
+
+        with mock.patch.object(cz, "_stdio_is_tty", return_value=tty), \
+             mock.patch("getpass.getpass", side_effect=fake_getpass), \
+             mock.patch("builtins.input", side_effect=AssertionError("debe usar getpass, no input")):
+            result, out = self.capture(cz.maybe_prompt_veriphone_key_once, force=force)
+        return result, out, calls
+
+
+class TestVeriphoneKeyConfig(_ConfigBase):
+    def test_config_dir_resolution(self):
+        with mock.patch.dict(os.environ, {"CAZADOR_CONFIG_DIR": ""}):
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(Path(self._tmp.name) / "xdghome")}):
+                self.assertEqual(cz.cazador_config_dir(), Path(self._tmp.name) / "xdghome" / "cazadorrecon")
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": ""}):
+                self.assertEqual(cz.cazador_config_dir(), Path.home() / ".config" / "cazadorrecon")
+        self.assertEqual(cz.cazador_config_path(), self.cfg_dir / "config.json")
+        self.assertFalse(str(cz.cazador_config_dir()).startswith(str(REPO_DIR) + os.sep))
+
+    def test_first_run_saves_key_hidden_and_private(self):
+        result, out, calls = self.prompt([SAVED_VP_KEY])
+        self.assertTrue(result)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("oculta", calls[0])
+        self.assertNotIn(SAVED_VP_KEY, out)
+        self.assertIn("Nunca se sube a GitHub", out)
+        self.assertIn(str(self.cfg_file), out)
+        self.assertEqual(self.read_cfg(), {"veriphone_prompted": True, "veriphone_api_key": SAVED_VP_KEY})
+        self.assertEqual(self.cfg_file.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.cfg_dir.stat().st_mode & 0o777, 0o700)
+        self.assertEqual([p.name for p in self.cfg_dir.iterdir()], ["config.json"])
+        self.assertFalse((REPO_DIR / "config.json").exists())
+        self.assertEqual(cz.get_veriphone_api_key(), SAVED_VP_KEY)
+
+    def test_second_run_does_not_prompt(self):
+        self.prompt([SAVED_VP_KEY])
+        result, out, calls = self.prompt([])
+        self.assertFalse(result)
+        self.assertEqual(calls, [])
+        self.assertEqual(out, "")
+
+    def test_enter_skips_and_does_not_nag_again(self):
+        result, out, calls = self.prompt([""])
+        self.assertTrue(result)
+        self.assertEqual(self.read_cfg(), {"veriphone_prompted": True})
+        self.assertIn("--set-veriphone-key", out)
+        _, out2, calls2 = self.prompt([])
+        self.assertEqual(calls2, [])
+        self.assertEqual(cz.get_veriphone_api_key(), "")
+
+    def test_keyboard_interrupt_does_not_crash_or_erase(self):
+        self.prompt([SAVED_VP_KEY])
+        before = self.cfg_file.read_bytes()
+        result, out, calls = self.prompt([KeyboardInterrupt()], force=True)
+        self.assertFalse(result)
+        self.assertIn("sin cambios", out)
+        self.assertNotIn("Traceback", out)
+        self.assertEqual(self.cfg_file.read_bytes(), before)
+
+    def test_first_run_ctrl_c_or_eof_does_not_mark_prompted(self):
+        for exc in (KeyboardInterrupt(), EOFError()):
+            with self.subTest(exc=type(exc).__name__):
+                result, out, calls = self.prompt([exc])
+                self.assertFalse(result)
+                self.assertFalse(self.cfg_file.exists())
+                self.assertNotIn("Traceback", out)
+
+    def test_non_tty_never_prompts(self):
+        result, out, calls = self.prompt([], tty=False)
+        self.assertFalse(result)
+        self.assertEqual(calls, [])
+        self.assertFalse(self.cfg_file.exists())
+
+    def test_env_var_precedence_and_skips_prompt(self):
+        self.prompt([SAVED_VP_KEY])
+        with mock.patch.dict(os.environ, {"VERIPHONE_API_KEY": "fake-env-veriphone-key"}):
+            self.assertEqual(cz.get_veriphone_api_key(), "fake-env-veriphone-key")
+            _, out, calls = self.prompt([])
+            self.assertEqual(calls, [])
+        with mock.patch.dict(os.environ, {"VERIPHONE_API_KEY": "   "}):
+            self.assertEqual(cz.get_veriphone_api_key(), SAVED_VP_KEY)
+
+    def test_env_var_skips_first_run_prompt(self):
+        with mock.patch.dict(os.environ, {"VERIPHONE_API_KEY": "fake-env-veriphone-key"}):
+            _, out, calls = self.prompt([])
+        self.assertEqual(calls, [])
+        self.assertFalse(self.cfg_file.exists())
+
+    def test_set_veriphone_key_updates_and_clears(self):
+        self.prompt([""])  # omitida la primera vez
+        _, out, calls = self.prompt([SAVED_VP_KEY], force=True)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.read_cfg()["veriphone_api_key"], SAVED_VP_KEY)
+        _, out, calls = self.prompt(["fake-veriphone-key-2"], force=True)
+        self.assertIn("Enter para borrarla", calls[0])
+        self.assertEqual(self.read_cfg()["veriphone_api_key"], "fake-veriphone-key-2")
+        _, out, calls = self.prompt([""], force=True)
+        self.assertEqual(self.read_cfg(), {"veriphone_prompted": True})
+        self.assertIn("borrada", out)
+        self.assertNotIn("fake-veriphone-key", out)
+
+    def test_cli_set_veriphone_key_flag(self):
+        with mock.patch.object(cz, "maybe_prompt_veriphone_key_once", return_value=True) as mp, \
+             mock.patch.object(cz, "text_menu", side_effect=AssertionError("no debe abrir el menu")):
+            code, out = self.capture(cz.main, ["--set-veriphone-key"])
+        self.assertEqual(code, 0)
+        mp.assert_called_once_with(force=True)
+        p = run_cli("--help")
+        self.assertIn("--set-veriphone-key", p.stdout)
+
+    def test_main_prompts_before_menu_and_phone_commands_on_tty(self):
+        for argv, target in ((["--menu"], "text_menu"), (["--phone", "+12025550123"], "phone_lookup"),
+                             (["--phoneinfoga", "+12025550123"], "run_phoneinfoga")):
+            with self.subTest(argv=argv):
+                order = []
+                with mock.patch.object(cz, "maybe_prompt_veriphone_key_once",
+                                       side_effect=lambda *a, **k: order.append("prompt")), \
+                     mock.patch.object(cz, target, side_effect=lambda *a, **k: order.append(target) or (0 if target == "text_menu" else True)), \
+                     mock.patch.object(cz, "should_play_animation", return_value=False):
+                    self.capture(cz.main, argv)
+                self.assertEqual(order, ["prompt", target])
+
+    def test_main_does_not_prompt_for_help_version_or_other_tools(self):
+        with mock.patch.object(cz, "maybe_prompt_veriphone_key_once") as mp, \
+             mock.patch.object(cz, "whois_lookup", return_value=True):
+            for argv in (["--help"], ["--version"]):
+                with self.assertRaises(SystemExit):
+                    self.capture(cz.main, argv)
+            self.capture(cz.main, ["--whois", "example.com"])
+        mp.assert_not_called()
+
+    def test_corrupt_config_is_handled(self):
+        self.cfg_dir.mkdir(parents=True)
+        for bad in ("{no es json", "[1, 2]", ""):
+            with self.subTest(bad=bad):
+                self.cfg_file.write_text(bad, encoding="utf-8")
+                self.assertEqual(cz.load_cazador_config(), {})
+                self.assertEqual(cz.get_veriphone_api_key(), "")
+                res = cz.veriphone_lookup("+12025550123", requester=_VPRecorder(payload=VP_MOBILE))
+                self.assertEqual(res["status"], "skipped")
+        result, out, calls = self.prompt([SAVED_VP_KEY])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.read_cfg()["veriphone_api_key"], SAVED_VP_KEY)
+
+    def test_saved_key_used_only_in_bearer_header(self):
+        self.prompt([SAVED_VP_KEY])
+        rec = _VPRecorder(payload=VP_MOBILE)
+        res = cz.veriphone_lookup("+12025550123", requester=rec)
+        self.assertEqual(res["status"], "ok")
+        call = rec.calls[0]
+        self.assertNotIn(SAVED_VP_KEY, call["url"])
+        self.assertEqual(call["headers"]["Authorization"], "Bearer " + SAVED_VP_KEY)
+
+    def test_saved_key_redacted_from_errors(self):
+        self.prompt([SAVED_VP_KEY])
+        body = {"status": "error", "message": "bad key " + SAVED_VP_KEY}
+        res = cz.veriphone_lookup("+12025550123", requester=_VPRecorder(status=401, payload=body))
+        self.assertEqual(res["status"], "error")
+        self.assertNotIn(SAVED_VP_KEY, res["message"])
+        import urllib.error
+        res = cz.veriphone_lookup("+12025550123", requester=_VPRecorder(exc=urllib.error.URLError("x " + SAVED_VP_KEY)))
+        self.assertNotIn(SAVED_VP_KEY, res["message"])
+
+    def _assert_key_nowhere(self, out):
+        self.assertNotIn(SAVED_VP_KEY, out)
+        files = [f for f in self.results.rglob("*") if f.is_file()]
+        files += sorted(PDFS.glob("*")) if PDFS.exists() else []
+        for f in files:
+            self.assertNotIn(SAVED_VP_KEY.encode(), f.read_bytes(), str(f))
+        self.assertTrue(any(f.suffix == ".pdf" for f in files))
+
+    @with_phonenumbers
+    def test_option8_saved_key_never_leaks(self):
+        self.prompt([SAVED_VP_KEY])
+        body = json.dumps(dict(VP_MOBILE, carrier="Example " + SAVED_VP_KEY)).encode()
+        with mock.patch.object(cz, "_veriphone_request", return_value=(200, body)) as req:
+            _, out = self.capture(cz.phone_lookup, "+12025550123", want_pdf=True)
+        self.assertEqual(req.call_args.kwargs["headers"]["Authorization"], "Bearer " + SAVED_VP_KEY)
+        self.assertIn("Movil (mobile)", out)
+        self._assert_key_nowhere(out)
+
+    def test_option9_saved_key_never_leaks(self):
+        self.prompt([SAVED_VP_KEY])
+        cp = subprocess.CompletedProcess([], 0, stdout="Results for local\nCountry: US\n", stderr="")
+        body = json.dumps(VP_FIXED).encode()
+        with mock.patch.object(cz, "ensure_tool", return_value="/x/bin/phoneinfoga"), \
+             mock.patch.object(cz.subprocess, "run", return_value=cp), \
+             mock.patch.object(cz, "_veriphone_request", return_value=(401, json.dumps(
+                 {"message": "bad " + SAVED_VP_KEY}).encode())) as req:
+            _, out = self.capture(cz.run_phoneinfoga, "+12025550123", want_pdf=True)
+        self.assertEqual(req.call_args.kwargs["headers"]["Authorization"], "Bearer " + SAVED_VP_KEY)
+        self.assertIn("HTTP 401", out)
+        self._assert_key_nowhere(out)
+
+    def test_missing_key_hint_mentions_set_flag(self):
+        text = "\n".join(cz.format_veriphone_section(cz.veriphone_lookup("+12025550123")))
+        self.assertIn("--set-veriphone-key", text)
+        self.assertIn('export VERIPHONE_API_KEY="tu_clave"', text)
+
+
+class TestExistingTestsDoNotTouchRealConfig(unittest.TestCase):
+    def test_guard_without_override(self):
+        with mock.patch.dict(os.environ, {"CAZADOR_CONFIG_DIR": ""}):
+            self.assertTrue(cz._running_under_tests())
+            with mock.patch.object(cz, "_stdio_is_tty", return_value=True), \
+                 mock.patch("getpass.getpass", side_effect=AssertionError("no debe preguntar")):
+                self.assertFalse(cz.maybe_prompt_veriphone_key_once())

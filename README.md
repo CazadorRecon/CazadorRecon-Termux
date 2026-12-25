@@ -169,6 +169,17 @@ Las opciones **8 (Info de Telefono)** y **9 (PhoneInfoga)**, y los flags `--phon
 export VERIPHONE_API_KEY="tu_clave"   # opcional: 1,000 consultas gratis al mes en https://veriphone.io, sin tarjeta
 ```
 
+- **La clave se pide una sola vez y se guarda fuera del repositorio:** la primera vez que abres el menu interactivo, o usas `--phone` / `--phoneinfoga` en una terminal, CazadorRecon te pide la clave de Veriphone con entrada oculta (lo que escribes o pegas no se ve). Pulsa Enter para omitirla; no volvera a preguntar.
+  - Se guarda solo en tu dispositivo, en `~/.config/cazadorrecon/config.json` (o `$XDG_CONFIG_HOME/cazadorrecon/config.json` si defines `XDG_CONFIG_HOME`), **fuera de la carpeta de CazadorRecon**, asi que nunca se sube a GitHub. La carpeta queda con permisos `0700` y el archivo con `0600` (solo tu usuario puede leerlo), y se escribe de forma atomica.
+  - Si omites la clave, se guarda `{"veriphone_prompted": true}` sin clave. Si cancelas con Ctrl+C, no se guarda nada y se volvera a preguntar la proxima vez.
+  - Sin terminal (scripts, tuberias) nunca pregunta.
+  - Orden de prioridad: la variable `VERIPHONE_API_KEY` (si no esta vacia) gana sobre la clave guardada. Si `VERIPHONE_API_KEY` ya esta definida, no se pregunta.
+  - Para agregar, cambiar o borrar la clave despues: `python cazadorrecon.py --set-veriphone-key`. Escribe la nueva clave para guardarla o cambiarla; si ya hay una guardada, pulsar Enter la borra (y no vuelve a preguntar al inicio).
+
+```bash
+python cazadorrecon.py --set-veriphone-key   # agregar, cambiar o borrar la clave guardada
+```
+
   Sin la clave, la seccion solo muestra ese consejo y no hace ninguna consulta. La consulta estandar indica el operador original del rango; el operador actual tras portabilidad (`mode=current`) es de pago en Veriphone y no se usa. Los errores (clave invalida HTTP 401, sin creditos HTTP 402, correo sin confirmar HTTP 403, HTTP 429, errores del servidor, tiempo de espera, respuesta no valida o numero no valido) se muestran con un aviso corto sin detener la herramienta.
 - **Spy Dialer (enlace rapido):** para numeros `+1` seguidos de 10 digitos se muestra `https://www.spydialer.com/` junto al numero en formato `XXX-XXX-XXXX` para copiarlo y pegarlo en el buscador. El enlace no envia el numero solo. En el PDF el enlace es clicable. Spy Dialer es gratis, solo cubre EE. UU. y no tiene API oficial; CazadorRecon no consulta ni extrae datos de ese sitio. Para otros paises se indica en una linea que Spy Dialer solo cubre EE. UU.
 

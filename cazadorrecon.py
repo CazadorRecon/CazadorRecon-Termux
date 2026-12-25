@@ -1548,10 +1548,196 @@ def _phone_type_name(phonenumbers, ntype):
 # Se agregan a Info de Telefono (opcion 8) y PhoneInfoga (opcion 9).
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Clave de Veriphone guardada localmente (fuera del repositorio)
+# ---------------------------------------------------------------------------
+
+CAZADOR_CONFIG_FILE = "config.json"
+
+
+def cazador_config_dir():
+    """
+    Carpeta privada de configuracion, SIEMPRE fuera del repositorio:
+    $CAZADOR_CONFIG_DIR si esta definida; si no, $XDG_CONFIG_HOME/cazadorrecon
+    (o ~/.config/cazadorrecon).
+    """
+    override = os.environ.get("CAZADOR_CONFIG_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
+    return base / "cazadorrecon"
+
+
+def cazador_config_path():
+    return cazador_config_dir() / CAZADOR_CONFIG_FILE
+
+
+def _chmod_quiet(path, mode):
+    """chmod de mejor esfuerzo (algunos sistemas de archivos / proot lo ignoran)."""
+    try:
+        os.chmod(path, mode)
+    except (OSError, NotImplementedError):
+        pass
+
+
+def load_cazador_config():
+    """Lee config.json. Devuelve {} si no existe, no se puede leer o esta danado."""
+    import json
+
+    path = cazador_config_path()
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_cazador_config(data):
+    """
+    Guarda config.json de forma atomica (temporal 0600 + os.replace) en una carpeta 0700.
+    Devuelve True si se guardo.
+    """
+    import json
+    import tempfile
+
+    folder = cazador_config_dir()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        _chmod_quiet(folder, 0o700)
+        fd, tmp = tempfile.mkstemp(prefix=".config.", suffix=".tmp", dir=str(folder))
+        try:
+            _chmod_quiet(tmp, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.write("\n")
+                f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except OSError:
+                    pass
+            _chmod_quiet(tmp, 0o600)
+            os.replace(tmp, folder / CAZADOR_CONFIG_FILE)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        _chmod_quiet(folder / CAZADOR_CONFIG_FILE, 0o600)
+        return True
+    except OSError as e:
+        print(f"[!] No se pudo guardar la configuracion en {folder}: {e.__class__.__name__}")
+        return False
+
+
+def _saved_veriphone_key():
+    value = load_cazador_config().get("veriphone_api_key", "")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def get_veriphone_api_key():
+    """Clave de Veriphone: VERIPHONE_API_KEY (si no esta vacia) > config.json guardado > ''."""
+    env = os.environ.get("VERIPHONE_API_KEY", "").strip()
+    if env:
+        return env
+    return _saved_veriphone_key()
+
+
+def _stdio_is_tty():
+    try:
+        return bool(sys.stdin.isatty()) and bool(sys.stdout.isatty())
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def _running_under_tests():
+    """Evita que las pruebas existentes abran el aviso o toquen ~/.config real."""
+    return "unittest" in sys.modules and not os.environ.get("CAZADOR_CONFIG_DIR", "").strip()
+
+
+def _read_hidden_key(prompt):
+    """Lee la clave sin mostrarla en pantalla. Devuelve None si se cancela (Ctrl+C / EOF)."""
+    import getpass
+
+    try:
+        return getpass.getpass(prompt)
+    except (EOFError, KeyboardInterrupt):
+        print("\n[i] Clave de Veriphone sin cambios.")
+        return None
+
+
+def _store_veriphone_key(key):
+    data = load_cazador_config()
+    data["veriphone_prompted"] = True
+    if key:
+        data["veriphone_api_key"] = key
+    else:
+        data.pop("veriphone_api_key", None)
+    return save_cazador_config(data)
+
+
+def maybe_prompt_veriphone_key_once(force=False):
+    """
+    Pide la clave de Veriphone una sola vez (entrada oculta con getpass) y la guarda
+    solo en config.json fuera del repositorio. Con force=True (--set-veriphone-key)
+    vuelve a preguntar aunque ya se haya preguntado; Enter vacio borra la clave guardada.
+    Devuelve True si se guardo algo.
+    """
+    if not force:
+        if _running_under_tests():
+            return False
+        if not _stdio_is_tty():
+            return False
+        if os.environ.get("VERIPHONE_API_KEY", "").strip():
+            return False
+        cfg = load_cazador_config()
+        if cfg.get("veriphone_prompted") is True or _saved_veriphone_key():
+            return False
+
+    path = cazador_config_path()
+    saved = _saved_veriphone_key()
+    print()
+    if force:
+        print("[*] Clave de Veriphone")
+        if saved:
+            print("    Ya hay una clave guardada. Escribe la nueva para cambiarla, o pulsa Enter para borrarla.")
+    else:
+        print("[*] Clave de Veriphone (opcional, solo se pregunta una vez)")
+    print("    Sirve para mostrar operador, region/ciudad y tipo de linea en Info de Telefono y PhoneInfoga.")
+    print(f"    Se guarda SOLO en este dispositivo, en: {path}")
+    print("    Nunca se sube a GitHub y nunca aparece en pantalla, reportes ni PDF.")
+    print("    Lo que escribas o pegues queda oculto. Consiguela gratis en https://veriphone.io (1,000 consultas/mes).")
+    if force and saved:
+        prompt = "Clave de Veriphone (oculta, Enter para borrarla): "
+    else:
+        print("    Pulsa Enter para omitirla.")
+        prompt = "Clave de Veriphone (oculta, Enter para omitir): "
+
+    entered = _read_hidden_key(prompt)
+    if entered is None:
+        return False  # cancelado: no se marca como preguntado ni se toca la clave guardada
+    key = entered.strip()
+    if not _store_veriphone_key(key):
+        return False
+    if key:
+        print(f"[+] Clave de Veriphone guardada en {path} (solo en este dispositivo).")
+    elif force and saved:
+        print("[+] Clave de Veriphone guardada borrada.")
+    else:
+        print("[i] Sin clave de Veriphone. Puedes agregarla luego con: python cazadorrecon.py --set-veriphone-key")
+    return True
+
+
 VERIPHONE_ENDPOINT = "https://api.veriphone.io/v3/verify"
 VERIPHONE_TIMEOUT = 15
-VERIPHONE_HINT = ('[i] Veriphone: VERIPHONE_API_KEY no definida. Para ver operador, region/ciudad y tipo de linea: '
-                  'export VERIPHONE_API_KEY="tu_clave" (1,000 consultas gratis/mes en veriphone.io, sin tarjeta).')
+VERIPHONE_HINT = ('[i] Veriphone: no hay clave guardada. Para ver operador, region/ciudad y tipo de linea: '
+                  'python cazadorrecon.py --set-veriphone-key o export VERIPHONE_API_KEY="tu_clave" '
+                  '(1,000 consultas gratis/mes en veriphone.io, sin tarjeta).')
 VERIPHONE_PORTABILITY_NOTE = ("Nota: la consulta estandar indica el operador original del rango. "
                               "El operador actual tras portabilidad (mode=current) es de pago en Veriphone.")
 SPYDIALER_URL = "https://www.spydialer.com/"
@@ -1619,7 +1805,7 @@ def veriphone_lookup(number, api_key=None, requester=None):
     import socket
     import urllib.parse
 
-    key = (api_key if api_key is not None else os.environ.get("VERIPHONE_API_KEY", "")).strip()
+    key = (api_key if api_key is not None else get_veriphone_api_key()).strip()
     if not key:
         return {"status": "skipped", "message": VERIPHONE_HINT, "data": {}}
 
@@ -1777,7 +1963,7 @@ def phone_extra_sections(number, veriphone_requester=None):
     try:
         result = veriphone_lookup(number, requester=veriphone_requester)
     except Exception as e:  # defensa extra: nunca romper la herramienta
-        key = os.environ.get("VERIPHONE_API_KEY", "").strip()
+        key = get_veriphone_api_key()
         result = {"status": "error", "data": {},
                   "message": _redact_secret(f"No se pudo consultar Veriphone: {e.__class__.__name__}", key)}
     lines = format_veriphone_section(result) + format_spydialer_section(number)
@@ -6131,6 +6317,8 @@ def build_parser():
                            help="genera el reporte PDF sin preguntar (en cazador-resultados/)")
     pdf_group.add_argument("--no-pdf", dest="pdf", action="store_false",
                            help="no genera PDF ni pregunta; muestra los resultados en pantalla")
+    parser.add_argument("--set-veriphone-key", action="store_true",
+                        help="pide (entrada oculta) y guarda o borra la clave de Veriphone en la configuracion local")
     parser.add_argument("--no-open", action="store_true",
                         help="no abre automaticamente el reporte PDF al terminar")
     parser.add_argument("--anim", action="store_true",
@@ -6153,6 +6341,9 @@ def main(argv=None):
     global PDF_CHOICE
     PDF_CHOICE = args.pdf
     try:
+        if args.set_veriphone_key:
+            maybe_prompt_veriphone_key_once(force=True)
+            return 0
         if args.anim:
             play_hunter_animation()
             return 0
@@ -6161,8 +6352,10 @@ def main(argv=None):
         if args.whatsapp is not None:
             return 0 if run_whatsapp(args.whatsapp) else 1
         if args.phoneinfoga is not None:
+            maybe_prompt_veriphone_key_once()
             return 0 if run_phoneinfoga(args.phoneinfoga) else 1
         if args.phone is not None:
+            maybe_prompt_veriphone_key_once()
             return 0 if phone_lookup(args.phone) is not None else 1
         if args.user_scanner_email is not None:
             return 0 if user_scanner_lookup(args.user_scanner_email, mode="email") else 1
@@ -6191,6 +6384,7 @@ def main(argv=None):
         # Sin opciones o con --menu: menu interactivo
         if should_play_animation(args.no_anim):
             play_hunter_animation()
+        maybe_prompt_veriphone_key_once()
         return text_menu()
     except (EOFError, KeyboardInterrupt):
         print("\nFinalizado.")
