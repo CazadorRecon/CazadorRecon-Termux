@@ -262,3 +262,12 @@ Pedido del usuario: preguntar la clave al correr las opciones 8 y 9 y preguntar 
 - **HTTP 401:** el mensaje ahora dice "Revisa tu clave de Veriphone (VERIPHONE_API_KEY o la clave guardada)".
 - **PDFs:** `pdf_results_dir()` usa `$CAZADOR_PDF_DIR`; si no, `<padre de CAZADOR_RESULTS_DIR>/cazador-resultados` si esa variable esta definida; si no, `/sdcard/Download/cazador-resultados` si `/sdcard/Download` existe y se puede escribir; si no, `~/storage/downloads/cazador-resultados`; si no, `<padre de RESULT_DIR>/cazador-resultados` con un aviso `[i]` una vez. Todas las escrituras de PDF (Sherlock, Holehe, User Scanner, Ignorant, Pivote, Imagen x2, WHOIS, ExifTool, theHarvester, IP y `finish_text_report()` para Maigret, WhatsApp, Telegram, TikTok, HTTrack, Info de Telefono y PhoneInfoga) pasan por `pdf_output_path()`. Los `.txt`, `.json`, `.xml` e imagenes siguen en `results/<herramienta>/`.
 - Pruebas: `TestVeriphoneKeyConfig` reescrita y nueva `TestPdfDownloadFolder` (rutas simuladas, sin tocar `/sdcard` real).
+
+## Clave de Veriphone antes del telefono (correccion posterior)
+
+Pedido del usuario: en las opciones 8 y 9, preguntar la API key antes de preguntar el telefono.
+
+- Menu: la opcion 8 y la opcion 9 llaman `resolve_veriphone_key_for_run()` antes de pedir el telefono y pasan el resultado (`veriphone_api_key=...`, incluso `""` si se omitio) a `phone_lookup()` / `run_phoneinfoga()`.
+- CLI `--phone` / `--phoneinfoga` y llamadas directas: si no se paso `veriphone_api_key`, se resuelve al inicio de la funcion, antes de `phonenumbers` o del binario de PhoneInfoga. El centinela `_VERIPHONE_UNSET` distingue "no resuelta" de `""` (ya preguntada y omitida), asi no se pregunta dos veces en la misma ejecucion.
+- WhatsApp (opcion 4, `save=False`) sigue sin preguntar. La pregunta de PDF no cambia (al final).
+- Pruebas nuevas: `TestVeriphoneKeyBeforePhone`.

@@ -169,7 +169,7 @@ Las opciones **8 (Info de Telefono)** y **9 (PhoneInfoga)**, y los flags `--phon
 export VERIPHONE_API_KEY="tu_clave"   # opcional: 1,000 consultas gratis al mes en https://veriphone.io, sin tarjeta
 ```
 
-- **La clave se pregunta al usar la opcion 8 o la opcion 9 (no al abrir el menu):** el menu principal abre directo. Cuando ejecutas **8 Info de Telefono** o **9 PhoneInfoga** (o `--phone` / `--phoneinfoga`) en una terminal y no hay clave disponible, CazadorRecon te pide la clave de Veriphone con entrada oculta (lo que escribes o pegas no se ve). Pulsa Enter para omitir Veriphone esa vez.
+- **La clave se pregunta al usar la opcion 8 o la opcion 9 (no al abrir el menu):** el menu principal abre directo. Cuando ejecutas **8 Info de Telefono** o **9 PhoneInfoga** (o `--phone` / `--phoneinfoga`) en una terminal y no hay clave disponible, CazadorRecon te pide la clave de Veriphone **antes de pedirte el numero de telefono** (y antes de ejecutar `phonenumbers` o PhoneInfoga), con entrada oculta (lo que escribes o pegas no se ve). Pulsa Enter para omitir Veriphone esa vez.
   - Si escribes una clave, pregunta `Quieres guardar esta API key para no volver a escribirla? (yes/no):`.
     - **yes:** se guarda solo en tu dispositivo, en `~/.config/cazadorrecon/config.json` (o `$XDG_CONFIG_HOME/cazadorrecon/config.json` si defines `XDG_CONFIG_HOME`), **fuera de la carpeta de CazadorRecon**, asi que nunca se sube a GitHub. Carpeta `0700`, archivo `0600`, escritura atomica. Las siguientes veces no pregunta.
     - **no:** la clave se usa solo en memoria para esa consulta y no se guarda en disco; la proxima vez que uses la opcion 8 o 9 se vuelve a preguntar.

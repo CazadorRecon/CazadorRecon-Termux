@@ -1502,11 +1502,19 @@ def tiktok_osint(username=None, want_pdf=None):
     return path
 
 
-def phone_lookup(phone, save=True, want_pdf=None):
+_VERIPHONE_UNSET = object()  # la clave aun no se resolvio en esta ejecucion
+
+
+def phone_lookup(phone, save=True, want_pdf=None, veriphone_api_key=_VERIPHONE_UNSET):
     """
     Info de telefono usando phonenumbers directamente (sin shell).
     Devuelve un dict con los datos, o None si el numero no es valido.
     """
+    # CLI --phone / llamada directa: resolver la clave antes de usar phonenumbers.
+    # Si el menu ya la resolvio (incluso "" = omitida), no se vuelve a preguntar.
+    if save and veriphone_api_key is _VERIPHONE_UNSET:
+        veriphone_api_key = resolve_veriphone_key_for_run()
+
     phonenumbers = ensure_python_package("phonenumbers")
     if phonenumbers is None:
         return None
@@ -1563,8 +1571,7 @@ def phone_lookup(phone, save=True, want_pdf=None):
     # Veriphone (opcional) y enlace a Spy Dialer: solo en Info de Telefono (save=True), no en WhatsApp.
     extra = ""
     if save:
-        run_key = resolve_veriphone_key_for_run()
-        extra = phone_extra_sections(info["e164"], veriphone_api_key=run_key or None)
+        extra = phone_extra_sections(info["e164"], veriphone_api_key=veriphone_api_key or None)
         print(extra, end="")
 
     if save:
@@ -2099,8 +2106,11 @@ def _note_added_plus(phone, number):
         print(f"[i] Sin '+': usando {number}")
 
 
-def run_phoneinfoga(phone=None, want_pdf=None):
+def run_phoneinfoga(phone=None, want_pdf=None, veriphone_api_key=_VERIPHONE_UNSET):
     """Ejecuta 'phoneinfoga scan -n <numero>' y guarda la salida en results/phoneinfoga/."""
+    # Clave de Veriphone antes de pedir el telefono y antes de ejecutar PhoneInfoga.
+    if veriphone_api_key is _VERIPHONE_UNSET:
+        veriphone_api_key = resolve_veriphone_key_for_run()
     if phone is None:
         phone = input("Telefono (ej. +12025550123 o 12025550123): ")
     number = normalize_phone_arg(phone)
@@ -2129,8 +2139,7 @@ def run_phoneinfoga(phone=None, want_pdf=None):
     if result.returncode != 0:
         return report_result("phoneinfoga", result.returncode)
     # Veriphone (opcional) y enlace a Spy Dialer, despues de la salida propia de PhoneInfoga.
-    run_key = resolve_veriphone_key_for_run()
-    extra = phone_extra_sections(number, veriphone_api_key=run_key or None)
+    extra = phone_extra_sections(number, veriphone_api_key=veriphone_api_key or None)
     print(extra, end="")
     if output and not output.endswith("\n"):
         output += "\n"
@@ -2262,9 +2271,12 @@ def text_menu():
         elif choice == "7":
             web_downloader()
         elif choice == "8":
-            phone_lookup(input("Telefono (ej. +12025550123 o 12025550123): "))
+            # Primero la clave de Veriphone (si hace falta), despues el telefono.
+            vp_key = resolve_veriphone_key_for_run()
+            phone_lookup(input("Telefono (ej. +12025550123 o 12025550123): "), veriphone_api_key=vp_key)
         elif choice == "9":
-            run_phoneinfoga()
+            vp_key = resolve_veriphone_key_for_run()
+            run_phoneinfoga(veriphone_api_key=vp_key)
         elif choice == "10":
             user_scanner_menu()
         elif choice == "11":

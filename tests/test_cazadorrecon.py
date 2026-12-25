@@ -1058,7 +1058,7 @@ class TestMenuNumbering(BaseCase):
              mock.patch("builtins.input", side_effect=["9", "+12025550123", "18"]):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
-        rp.assert_called_once_with()
+        rp.assert_called_once_with(veriphone_api_key="")
         self.assertIn("18. Salir", out)
 
     def test_old_exit_9_is_not_exit(self):
@@ -5495,3 +5495,176 @@ class TestPdfDownloadFolder(BaseCase):
             name = cz.pdf_output_path("whois", bad).name
             for ch in ':?*<>"|/\\':
                 self.assertNotIn(ch, name, (bad, name))
+
+
+# ---------------------------------------------------------------------------
+# La clave de Veriphone se pregunta ANTES del telefono en las opciones 8 y 9
+# ---------------------------------------------------------------------------
+
+class TestVeriphoneKeyBeforePhone(_ConfigBase):
+    def _menu(self, choice, keys, answers, phone_prompt_seen):
+        """Corre el menu con la opcion dada registrando el orden de getpass/input."""
+        order = []
+        keys, answers = list(keys), list(answers)
+        inputs = [choice]
+
+        def gp(prompt=""):
+            order.append("veriphone_key")
+            return keys.pop(0)
+
+        def inp(prompt=""):
+            if "guardar esta API key" in prompt:
+                order.append("save_yes_no")
+                return answers.pop(0)
+            if "Telefono" in prompt:
+                order.append("phone")
+                return "+12025550123"
+            if "Opcion" in prompt:
+                return inputs.pop(0) if inputs else "18"
+            if "PDF" in prompt:
+                order.append("pdf")
+                return "no"
+            raise AssertionError("input inesperado: " + prompt)
+
+        patches = [
+            mock.patch.object(cz, "_stdio_is_tty", return_value=True),
+            mock.patch("getpass.getpass", side_effect=gp),
+            mock.patch("builtins.input", side_effect=inp),
+            mock.patch.object(cz, "should_play_animation", return_value=False),
+            mock.patch.object(cz, "ensure_tool", return_value="/x/bin/phoneinfoga"),
+        ]
+        if PHONENUMBERS is not None:
+            patches.append(mock.patch.object(cz, "ensure_python_package", return_value=PHONENUMBERS))
+
+        def fake_run(cmd, **kw):
+            order.append("phoneinfoga_run")
+            return subprocess.CompletedProcess(cmd, 0, stdout="Results for local\nCountry: US\n", stderr="")
+
+        patches.append(mock.patch.object(cz.subprocess, "run", side_effect=fake_run))
+        body = json.dumps(VP_MOBILE).encode()
+
+        def fake_vp(url, headers=None, timeout=None):
+            order.append("veriphone_request")
+            self.vp_auth.append((headers or {}).get("Authorization"))
+            return 200, body
+
+        self.vp_auth = []
+        patches.append(mock.patch.object(cz, "_veriphone_request", side_effect=fake_vp))
+        for p in patches:
+            p.start()
+        try:
+            _, out = self.capture(cz.main, ["--no-anim", "--no-pdf"])
+        finally:
+            for p in reversed(patches):
+                p.stop()
+        return order, out
+
+    def test_option8_key_prompt_before_phone(self):
+        if PHONENUMBERS is None:
+            self.skipTest(NO_PHONENUMBERS)
+        order, out = self._menu("8", [SAVED_VP_KEY], ["no"], True)
+        self.assertEqual(order[:3], ["veriphone_key", "save_yes_no", "phone"])
+        self.assertEqual(order.count("veriphone_key"), 1)
+        self.assertEqual(order.count("save_yes_no"), 1)
+        self.assertIn("veriphone_request", order)
+        self.assertLess(order.index("phone"), order.index("veriphone_request"))
+        self.assertEqual(self.vp_auth, ["Bearer " + SAVED_VP_KEY])
+        self.assertFalse(self.cfg_file.exists())
+        self.assertNotIn(SAVED_VP_KEY, out)
+
+    def test_option8_skip_does_not_prompt_twice(self):
+        if PHONENUMBERS is None:
+            self.skipTest(NO_PHONENUMBERS)
+        order, out = self._menu("8", [""], [], True)
+        self.assertEqual(order[:2], ["veriphone_key", "phone"])
+        self.assertEqual(order.count("veriphone_key"), 1)
+        self.assertNotIn("veriphone_request", order)
+
+    def test_option9_key_prompt_before_phone_and_scan(self):
+        order, out = self._menu("9", [SAVED_VP_KEY], ["yes"], True)
+        self.assertEqual(order[:3], ["veriphone_key", "save_yes_no", "phone"])
+        self.assertEqual(order.count("veriphone_key"), 1)
+        self.assertLess(order.index("phone"), order.index("phoneinfoga_run"))
+        self.assertEqual(self.read_cfg()["veriphone_api_key"], SAVED_VP_KEY)
+        self.assertEqual(self.vp_auth, ["Bearer " + SAVED_VP_KEY])
+        self.assertNotIn(SAVED_VP_KEY, out)
+
+    def test_option9_no_does_not_prompt_twice(self):
+        order, out = self._menu("9", [SAVED_VP_KEY], ["no"], True)
+        self.assertEqual(order.count("veriphone_key"), 1)
+        self.assertEqual(order.count("save_yes_no"), 1)
+        self.assertFalse(self.cfg_file.exists())
+        self.assertEqual(self.vp_auth, ["Bearer " + SAVED_VP_KEY])
+
+    def test_cli_phoneinfoga_asks_key_before_binary(self):
+        order = []
+
+        def gp(prompt=""):
+            order.append("veriphone_key")
+            return ""
+
+        def fake_run(cmd, **kw):
+            order.append("phoneinfoga_run")
+            return subprocess.CompletedProcess(cmd, 0, stdout="Results for local\n", stderr="")
+
+        with mock.patch.object(cz, "_stdio_is_tty", return_value=True), \
+             mock.patch("getpass.getpass", side_effect=gp), \
+             mock.patch.object(cz, "ensure_tool", return_value="/x/bin/phoneinfoga"), \
+             mock.patch.object(cz.subprocess, "run", side_effect=fake_run):
+            self.capture(cz.main, ["--phoneinfoga", "+12025550123", "--no-pdf"])
+        self.assertEqual(order, ["veriphone_key", "phoneinfoga_run"])
+
+    @with_phonenumbers
+    def test_cli_phone_asks_key_before_lookup_output(self):
+        order = []
+
+        def gp(prompt=""):
+            order.append("veriphone_key")
+            return ""
+
+        real_ensure = cz.ensure_python_package
+
+        def ensure(name, *a, **k):
+            order.append("phonenumbers")
+            return PHONENUMBERS
+
+        with mock.patch.object(cz, "_stdio_is_tty", return_value=True), \
+             mock.patch("getpass.getpass", side_effect=gp), \
+             mock.patch.object(cz, "ensure_python_package", side_effect=ensure):
+            self.capture(cz.main, ["--phone", "+12025550123", "--no-pdf"])
+        self.assertEqual(order[:2], ["veriphone_key", "phonenumbers"])
+        self.assertEqual(order.count("veriphone_key"), 1)
+
+    @with_phonenumbers
+    def test_whatsapp_still_silent(self):
+        with mock.patch.object(cz, "_stdio_is_tty", return_value=True), \
+             mock.patch("getpass.getpass", side_effect=AssertionError("WhatsApp no pregunta")), \
+             mock.patch.object(cz, "_whatsapp_public_check", return_value={"status": 200, "titulo": "WhatsApp", "error": None}):
+            data, out = self.capture(cz.run_whatsapp, "+12025550123", want_pdf=False)
+        self.assertIsNotNone(data)
+
+    @with_phonenumbers
+    def test_saved_key_yes_then_empty_phone_keeps_saved_key(self):
+        order, out = None, None
+        keys = [SAVED_VP_KEY]
+        answers = ["yes"]
+        inputs = ["8"]
+
+        def gp(prompt=""):
+            return keys.pop(0)
+
+        def inp(prompt=""):
+            if "guardar esta API key" in prompt:
+                return answers.pop(0)
+            if "Telefono" in prompt:
+                return ""
+            if "Opcion" in prompt:
+                return inputs.pop(0) if inputs else "18"
+            raise AssertionError(prompt)
+
+        with mock.patch.object(cz, "_stdio_is_tty", return_value=True), \
+             mock.patch("getpass.getpass", side_effect=gp), \
+             mock.patch("builtins.input", side_effect=inp), \
+             mock.patch.object(cz, "should_play_animation", return_value=False):
+            self.capture(cz.main, ["--no-anim"])
+        self.assertEqual(self.read_cfg()["veriphone_api_key"], SAVED_VP_KEY)
