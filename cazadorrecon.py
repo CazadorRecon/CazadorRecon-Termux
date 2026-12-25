@@ -62,14 +62,67 @@ def timestamp():
     return datetime.now().strftime("%Y%m%d_%H%M%S")
 
 
-# Todos los reportes PDF se guardan juntos en <repo>/cazador-resultados/ (los .txt/.json/.xml siguen en results/<herramienta>/).
+# Todos los reportes PDF de todas las herramientas se guardan juntos en una carpeta cazador-resultados/
+# (los .txt/.json/.xml siguen en results/<herramienta>/). Orden de busqueda: ver pdf_results_dir().
 PDF_DIR_NAME = "cazador-resultados"
+SDCARD_DOWNLOAD_DIR = Path("/sdcard/Download")          # Android (Kali NetHunter / Termux con acceso a /sdcard)
+TERMUX_DOWNLOAD_DIR = Path.home() / "storage" / "downloads"  # Termux normal (termux-setup-storage)
+_PDF_FALLBACK_NOTIFIED = False
+
+
+def _prepare_writable_dir(folder):
+    """Crea la carpeta si falta y comprueba que se puede escribir en ella. Devuelve True si sirve."""
+    import tempfile
+
+    try:
+        folder = Path(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        if not folder.is_dir():
+            return False
+        fd, probe = tempfile.mkstemp(prefix=".cazador-write-", dir=str(folder))
+        os.close(fd)
+        try:
+            os.unlink(probe)
+        except OSError:
+            pass
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def pdf_results_dir():
-    """Carpeta unica de PDFs: junto a la carpeta de resultados (respeta CAZADOR_RESULTS_DIR). Se crea si falta."""
+    """
+    Carpeta unica donde se guardan TODOS los PDF. Orden:
+    1. $CAZADOR_PDF_DIR si esta definida.
+    2. <carpeta padre de CAZADOR_RESULTS_DIR>/cazador-resultados si CAZADOR_RESULTS_DIR esta definida.
+    3. /sdcard/Download/cazador-resultados si /sdcard/Download existe y se puede escribir.
+    4. ~/storage/downloads/cazador-resultados si existe y se puede escribir (Termux).
+    5. <carpeta padre de RESULT_DIR>/cazador-resultados (junto al programa) como respaldo.
+    """
+    global _PDF_FALLBACK_NOTIFIED
+    override = os.environ.get("CAZADOR_PDF_DIR", "").strip()
+    if override:
+        folder = Path(override).expanduser()
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+    if os.environ.get("CAZADOR_RESULTS_DIR", "").strip():
+        folder = Path(RESULT_DIR).parent / PDF_DIR_NAME
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+    for base in (SDCARD_DOWNLOAD_DIR, TERMUX_DOWNLOAD_DIR):
+        try:
+            available = Path(base).is_dir()
+        except OSError:
+            available = False
+        if available:
+            candidate = Path(base) / PDF_DIR_NAME
+            if _prepare_writable_dir(candidate):
+                return candidate
     folder = Path(RESULT_DIR).parent / PDF_DIR_NAME
     folder.mkdir(parents=True, exist_ok=True)
+    if not _PDF_FALLBACK_NOTIFIED:
+        _PDF_FALLBACK_NOTIFIED = True
+        print(f"[i] /sdcard/Download no esta disponible o no se puede escribir; los PDF se guardan en: {folder}")
     return folder
 
 
@@ -1510,7 +1563,8 @@ def phone_lookup(phone, save=True, want_pdf=None):
     # Veriphone (opcional) y enlace a Spy Dialer: solo en Info de Telefono (save=True), no en WhatsApp.
     extra = ""
     if save:
-        extra = phone_extra_sections(info["e164"])
+        run_key = resolve_veriphone_key_for_run()
+        extra = phone_extra_sections(info["e164"], veriphone_api_key=run_key or None)
         print(extra, end="")
 
     if save:
@@ -1672,8 +1726,9 @@ def _read_hidden_key(prompt):
 
 
 def _store_veriphone_key(key):
+    """Guarda (o borra, si key esta vacia) la clave en config.json fuera del repositorio."""
     data = load_cazador_config()
-    data["veriphone_prompted"] = True
+    data.pop("veriphone_prompted", None)  # ya no se usa: solo importa si hay una clave guardada
     if key:
         data["veriphone_api_key"] = key
     else:
@@ -1683,54 +1738,103 @@ def _store_veriphone_key(key):
 
 def maybe_prompt_veriphone_key_once(force=False):
     """
-    Pide la clave de Veriphone una sola vez (entrada oculta con getpass) y la guarda
-    solo en config.json fuera del repositorio. Con force=True (--set-veriphone-key)
-    vuelve a preguntar aunque ya se haya preguntado; Enter vacio borra la clave guardada.
-    Devuelve True si se guardo algo.
+    Solo para --set-veriphone-key (force=True): pide la clave con entrada oculta y la guarda
+    o la cambia; Enter vacio borra la clave guardada. Sin force no hace nada: las opciones 8 y 9
+    usan resolve_veriphone_key_for_run().
     """
     if not force:
-        if _running_under_tests():
-            return False
-        if not _stdio_is_tty():
-            return False
-        if os.environ.get("VERIPHONE_API_KEY", "").strip():
-            return False
-        cfg = load_cazador_config()
-        if cfg.get("veriphone_prompted") is True or _saved_veriphone_key():
-            return False
-
+        return False
     path = cazador_config_path()
     saved = _saved_veriphone_key()
     print()
-    if force:
-        print("[*] Clave de Veriphone")
-        if saved:
-            print("    Ya hay una clave guardada. Escribe la nueva para cambiarla, o pulsa Enter para borrarla.")
-    else:
-        print("[*] Clave de Veriphone (opcional, solo se pregunta una vez)")
+    print("[*] Clave de Veriphone")
+    if saved:
+        print("    Ya hay una clave guardada. Escribe la nueva para cambiarla, o pulsa Enter para borrarla.")
     print("    Sirve para mostrar operador, region/ciudad y tipo de linea en Info de Telefono y PhoneInfoga.")
     print(f"    Se guarda SOLO en este dispositivo, en: {path}")
     print("    Nunca se sube a GitHub y nunca aparece en pantalla, reportes ni PDF.")
     print("    Lo que escribas o pegues queda oculto. Consiguela gratis en https://veriphone.io (1,000 consultas/mes).")
-    if force and saved:
+    if saved:
         prompt = "Clave de Veriphone (oculta, Enter para borrarla): "
     else:
-        print("    Pulsa Enter para omitirla.")
-        prompt = "Clave de Veriphone (oculta, Enter para omitir): "
+        print("    Pulsa Enter para cancelar.")
+        prompt = "Clave de Veriphone (oculta, Enter para cancelar): "
 
     entered = _read_hidden_key(prompt)
     if entered is None:
-        return False  # cancelado: no se marca como preguntado ni se toca la clave guardada
+        return False  # cancelado: no se toca la clave guardada
     key = entered.strip()
+    if not key and not saved:
+        print("[i] Sin cambios.")
+        return False
     if not _store_veriphone_key(key):
         return False
     if key:
         print(f"[+] Clave de Veriphone guardada en {path} (solo en este dispositivo).")
-    elif force and saved:
-        print("[+] Clave de Veriphone guardada borrada.")
     else:
-        print("[i] Sin clave de Veriphone. Puedes agregarla luego con: python cazadorrecon.py --set-veriphone-key")
+        print("[+] Clave de Veriphone guardada borrada.")
     return True
+
+
+VERIPHONE_SAVE_PROMPT = "Quieres guardar esta API key para no volver a escribirla? (yes/no): "
+
+
+def _ask_save_veriphone_key():
+    """Pregunta yes/no (mismas respuestas que ask_want_pdf). 3 intentos; invalido, EOF o Ctrl+C = no."""
+    for _ in range(3):
+        try:
+            ans = input(VERIPHONE_SAVE_PROMPT).strip().lower()
+        except EOFError:
+            print()
+            return False
+        except KeyboardInterrupt:
+            print("\n[i] No se guardo la clave.")
+            return False
+        if ans in _PDF_YES:
+            return True
+        if ans in _PDF_NO:
+            return False
+        print("[!] Responde yes o no.")
+    return False
+
+
+def resolve_veriphone_key_for_run():
+    """
+    Clave de Veriphone para UNA ejecucion de la opcion 8 (Info de Telefono) o 9 (PhoneInfoga).
+    1. VERIPHONE_API_KEY si no esta vacia (sin preguntar).
+    2. Clave guardada en config.json (sin preguntar).
+    3. Si no hay ninguna y es una terminal interactiva: pide la clave (oculta).
+       - Clave + yes: se guarda en config.json (fuera del repositorio) y no se vuelve a preguntar.
+       - Clave + no: se usa solo en memoria para esta ejecucion; la proxima vez se pregunta otra vez.
+       - Enter / Ctrl+C / EOF: se omite Veriphone en esta ejecucion y se preguntara otra vez.
+    Devuelve la clave o "" si no hay. Nunca pone la clave en os.environ ni la muestra.
+    """
+    key = get_veriphone_api_key()
+    if key:
+        return key
+    if _running_under_tests() or not _stdio_is_tty():
+        return ""
+    print()
+    print("[*] Clave de Veriphone (opcional)")
+    print("    Sirve para mostrar operador, region/ciudad y tipo de linea en esta consulta.")
+    print("    Lo que escribas o pegues queda oculto. Pulsa Enter para omitir Veriphone esta vez.")
+    print("    Consiguela gratis en https://veriphone.io (1,000 consultas/mes, sin tarjeta).")
+    entered = _read_hidden_key("Clave de Veriphone (oculta, Enter para omitir): ")
+    if entered is None:
+        print("[i] Veriphone omitido en esta consulta.")
+        return ""
+    key = entered.strip()
+    if not key:
+        print("[i] Veriphone omitido en esta consulta. Se volvera a preguntar la proxima vez.")
+        return ""
+    if _ask_save_veriphone_key():
+        if _store_veriphone_key(key):
+            print(f"[+] Clave de Veriphone guardada en {cazador_config_path()} (solo en este dispositivo, nunca en GitHub).")
+        else:
+            print("[i] No se pudo guardar la clave; se usa solo en esta consulta.")
+    else:
+        print("[i] Clave usada solo en esta consulta; no se guardo. Se volvera a preguntar la proxima vez.")
+    return key
 
 
 VERIPHONE_ENDPOINT = "https://api.veriphone.io/v3/verify"
@@ -1760,7 +1864,7 @@ _VERIPHONE_TYPES = {
 
 _VERIPHONE_HTTP_ERRORS = {
     400: "Veriphone rechazo la consulta (HTTP 400): parametro faltante o no valido.",
-    401: "Veriphone no reconoce la clave (HTTP 401). Revisa VERIPHONE_API_KEY.",
+    401: "Veriphone no reconoce la clave (HTTP 401). Revisa tu clave de Veriphone (VERIPHONE_API_KEY o la clave guardada).",
     402: "Veriphone: sin creditos disponibles (HTTP 402). Espera al reinicio mensual o revisa tu plan.",
     403: "Veriphone: la cuenta aun no tiene el correo confirmado (HTTP 403).",
     404: "Veriphone respondio HTTP 404.",
@@ -1958,10 +2062,10 @@ def format_spydialer_section(number):
     ]
 
 
-def phone_extra_sections(number, veriphone_requester=None):
+def phone_extra_sections(number, veriphone_requester=None, veriphone_api_key=None):
     """Secciones extra (Veriphone + Spy Dialer) para Info de Telefono y PhoneInfoga. Nunca lanza errores."""
     try:
-        result = veriphone_lookup(number, requester=veriphone_requester)
+        result = veriphone_lookup(number, api_key=veriphone_api_key, requester=veriphone_requester)
     except Exception as e:  # defensa extra: nunca romper la herramienta
         key = get_veriphone_api_key()
         result = {"status": "error", "data": {},
@@ -2025,7 +2129,8 @@ def run_phoneinfoga(phone=None, want_pdf=None):
     if result.returncode != 0:
         return report_result("phoneinfoga", result.returncode)
     # Veriphone (opcional) y enlace a Spy Dialer, despues de la salida propia de PhoneInfoga.
-    extra = phone_extra_sections(number)
+    run_key = resolve_veriphone_key_for_run()
+    extra = phone_extra_sections(number, veriphone_api_key=run_key or None)
     print(extra, end="")
     if output and not output.endswith("\n"):
         output += "\n"
@@ -6352,10 +6457,8 @@ def main(argv=None):
         if args.whatsapp is not None:
             return 0 if run_whatsapp(args.whatsapp) else 1
         if args.phoneinfoga is not None:
-            maybe_prompt_veriphone_key_once()
             return 0 if run_phoneinfoga(args.phoneinfoga) else 1
         if args.phone is not None:
-            maybe_prompt_veriphone_key_once()
             return 0 if phone_lookup(args.phone) is not None else 1
         if args.user_scanner_email is not None:
             return 0 if user_scanner_lookup(args.user_scanner_email, mode="email") else 1
@@ -6384,7 +6487,6 @@ def main(argv=None):
         # Sin opciones o con --menu: menu interactivo
         if should_play_animation(args.no_anim):
             play_hunter_animation()
-        maybe_prompt_veriphone_key_once()
         return text_menu()
     except (EOFError, KeyboardInterrupt):
         print("\nFinalizado.")

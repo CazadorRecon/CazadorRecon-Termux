@@ -169,12 +169,14 @@ Las opciones **8 (Info de Telefono)** y **9 (PhoneInfoga)**, y los flags `--phon
 export VERIPHONE_API_KEY="tu_clave"   # opcional: 1,000 consultas gratis al mes en https://veriphone.io, sin tarjeta
 ```
 
-- **La clave se pide una sola vez y se guarda fuera del repositorio:** la primera vez que abres el menu interactivo, o usas `--phone` / `--phoneinfoga` en una terminal, CazadorRecon te pide la clave de Veriphone con entrada oculta (lo que escribes o pegas no se ve). Pulsa Enter para omitirla; no volvera a preguntar.
-  - Se guarda solo en tu dispositivo, en `~/.config/cazadorrecon/config.json` (o `$XDG_CONFIG_HOME/cazadorrecon/config.json` si defines `XDG_CONFIG_HOME`), **fuera de la carpeta de CazadorRecon**, asi que nunca se sube a GitHub. La carpeta queda con permisos `0700` y el archivo con `0600` (solo tu usuario puede leerlo), y se escribe de forma atomica.
-  - Si omites la clave, se guarda `{"veriphone_prompted": true}` sin clave. Si cancelas con Ctrl+C, no se guarda nada y se volvera a preguntar la proxima vez.
-  - Sin terminal (scripts, tuberias) nunca pregunta.
-  - Orden de prioridad: la variable `VERIPHONE_API_KEY` (si no esta vacia) gana sobre la clave guardada. Si `VERIPHONE_API_KEY` ya esta definida, no se pregunta.
-  - Para agregar, cambiar o borrar la clave despues: `python cazadorrecon.py --set-veriphone-key`. Escribe la nueva clave para guardarla o cambiarla; si ya hay una guardada, pulsar Enter la borra (y no vuelve a preguntar al inicio).
+- **La clave se pregunta al usar la opcion 8 o la opcion 9 (no al abrir el menu):** el menu principal abre directo. Cuando ejecutas **8 Info de Telefono** o **9 PhoneInfoga** (o `--phone` / `--phoneinfoga`) en una terminal y no hay clave disponible, CazadorRecon te pide la clave de Veriphone con entrada oculta (lo que escribes o pegas no se ve). Pulsa Enter para omitir Veriphone esa vez.
+  - Si escribes una clave, pregunta `Quieres guardar esta API key para no volver a escribirla? (yes/no):`.
+    - **yes:** se guarda solo en tu dispositivo, en `~/.config/cazadorrecon/config.json` (o `$XDG_CONFIG_HOME/cazadorrecon/config.json` si defines `XDG_CONFIG_HOME`), **fuera de la carpeta de CazadorRecon**, asi que nunca se sube a GitHub. Carpeta `0700`, archivo `0600`, escritura atomica. Las siguientes veces no pregunta.
+    - **no:** la clave se usa solo en memoria para esa consulta y no se guarda en disco; la proxima vez que uses la opcion 8 o 9 se vuelve a preguntar.
+  - Si pulsas Enter, o cancelas con Ctrl+C, se omite Veriphone esa vez y se vuelve a preguntar la proxima vez.
+  - Sin terminal (scripts, tuberias) nunca pregunta. WhatsApp (opcion 4) no pregunta.
+  - Orden de prioridad: la variable `VERIPHONE_API_KEY` (si no esta vacia), luego la clave guardada. Si hay alguna de las dos, no se pregunta.
+  - Para agregar, cambiar o borrar la clave guardada: `python cazadorrecon.py --set-veriphone-key`. Si ya hay una guardada, pulsar Enter la borra.
 
 ```bash
 python cazadorrecon.py --set-veriphone-key   # agregar, cambiar o borrar la clave guardada
@@ -308,7 +310,7 @@ python cazadorrecon.py --image user@example.com --image-type gravatar --no-open
 
 ## Carpeta de PDFs y pregunta "Quieres PDF?"
 
-- **Todos los PDF** se guardan juntos en la carpeta `cazador-resultados/` dentro de la carpeta de CazadorRecon (se crea sola). Los nombres llevan la herramienta, el objetivo y la fecha, por ejemplo `sherlock_<username>_<fecha>.pdf`, `holehe_<email>_<fecha>.pdf`, `user-scanner_<objetivo>_<fecha>.pdf`, `pivot_<email>_<fecha>.pdf`, `images_<fuente>_<fecha>.pdf`, `whois_<dominio>_<fecha>.pdf`, `exif_<archivo>_<fecha>.pdf`, `harvester_<dominio>_<fecha>.pdf` e `ip_<ip>_<fecha>.pdf`. Si ya existe un archivo con el mismo nombre se agrega `_2`, `_3`, etc.
+- **Todos los PDF** de las 17 herramientas se guardan juntos en una sola carpeta `cazador-resultados/`. En Android (Kali NetHunter / Termux) es `/sdcard/Download/cazador-resultados/`; si `/sdcard/Download` no existe, se usa `~/storage/downloads/cazador-resultados/` (Termux con `termux-setup-storage`); si ninguna esta disponible o no se puede escribir, se usa `cazador-resultados/` dentro de la carpeta de CazadorRecon y se avisa una vez. `CAZADOR_PDF_DIR` permite elegir otra carpeta, y si defines `CAZADOR_RESULTS_DIR` los PDF quedan junto a esa carpeta (util para pruebas). Los nombres llevan la herramienta, el objetivo y la fecha, por ejemplo `sherlock_<username>_<fecha>.pdf`, `holehe_<email>_<fecha>.pdf`, `user-scanner_<objetivo>_<fecha>.pdf`, `pivot_<email>_<fecha>.pdf`, `images_<fuente>_<fecha>.pdf`, `whois_<dominio>_<fecha>.pdf`, `exif_<archivo>_<fecha>.pdf`, `harvester_<dominio>_<fecha>.pdf` e `ip_<ip>_<fecha>.pdf`. Si ya existe un archivo con el mismo nombre se agrega `_2`, `_3`, etc.
 - Los demas archivos (`.txt`, `.json`, `.xml`, imagenes descargadas) siguen en `results/<herramienta>/`.
 - Al abrir cualquier opcion del menu, o al usar una opcion por CLI en una terminal, CazadorRecon pregunta `Quieres generar PDF de los resultados? (yes/no):`. Respuestas validas: `yes`, `y`, `si`, `sí`, `s` / `no`, `n`.
   - **yes:** al terminar crea el PDF en `cazador-resultados/` y lo abre solo con las reglas de siempre (`--no-open`, `CAZADOR_NO_OPEN`, solo si la salida es terminal).
