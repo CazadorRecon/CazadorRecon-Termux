@@ -1,3 +1,5 @@
+![CazadorRecon](assets/banner.jpg)
+
 # CazadorRecon v21.0
 
 **Kit OSINT para Termux y Linux** - Limpio, organizado y con TikTok OSINT
