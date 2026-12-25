@@ -4,6 +4,20 @@
 
 > Usa estas herramientas solo con fines legitimos y respetando la privacidad y las leyes aplicables.
 
+## Capturas
+
+![Menu principal de CazadorRecon](assets/menu-preview.png)
+
+*Menu principal: animacion final con el logo de CazadorRecon v21.0 y las 18 opciones.*
+
+![Opcion 8: Info de Telefono](assets/phone-preview.png)
+
+*Opcion 8 (Info de Telefono) con el numero de ejemplo +12025550123: primero pide la clave opcional de Veriphone (entrada oculta; Enter para omitir), luego muestra los datos de phonenumbers, el enlace a Spy Dialer y la pregunta del PDF.*
+
+![Opcion 17: IP Geolocation](assets/ip-geo-preview.png)
+
+*Opcion 17 (IP Geolocation / Recon) con la IP publica de ejemplo 8.8.8.8: pais, region, ciudad aproximada, ISP/ASN y enlace al mapa.*
+
 ## Instalación
 
 ### Termux (Android)
