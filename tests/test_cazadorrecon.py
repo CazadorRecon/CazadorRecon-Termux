@@ -4636,3 +4636,361 @@ class TestWantPdfPerTool(_FourModulesBase):
         cz.PDF_CHOICE = True
         self.capture(cz.ip_lookup, "8.8.8.8", fetcher=lambda u: IPWHOIS_OK, rdns=lambda i: None)
         self.assertEqual(len(self.central()), 1)
+
+
+# ---------------------------------------------------------------------------
+# Veriphone (opcional) y enlace rapido a Spy Dialer en Info de Telefono y PhoneInfoga
+# ---------------------------------------------------------------------------
+
+FAKE_VP_KEY = "fake-veriphone-key"
+
+VP_MOBILE = {
+    "status": "success", "phone": "+12025550123", "phone_valid": True, "phone_type": "mobile",
+    "phone_region": "Washington, DC", "country": "United States", "country_code": "US",
+    "country_prefix": "1", "international_number": "+1 202-555-0123", "local_number": "(202) 555-0123",
+    "e164": "+12025550123", "carrier": "Example Wireless", "mode": "static",
+    "timezone": ["America/New_York"], "geographical": True,
+}
+VP_FIXED = dict(VP_MOBILE, phone_type="fixed_line", carrier="Example Telecom", phone_region="Toronto, ON",
+                country="Canada", country_code="CA", timezone=["America/Toronto"])
+VP_VOIP = dict(VP_MOBILE, phone="+445600123456", phone_type="voip", phone_region="", country="United Kingdom",
+               country_code="GB", carrier="", e164="+445600123456", timezone=["Europe/London"])
+VP_INVALID = {"status": "success", "phone": "+1202555", "phone_valid": False, "reason": "too_short"}
+
+
+class _VPRecorder:
+    def __init__(self, status=200, payload=None, raw=None, exc=None):
+        self.status = status
+        self.payload = payload
+        self.raw = raw
+        self.exc = exc
+        self.calls = []
+
+    def __call__(self, url, headers=None, timeout=None):
+        self.calls.append({"url": url, "headers": dict(headers or {}), "timeout": timeout})
+        if self.exc is not None:
+            raise self.exc
+        if self.raw is not None:
+            return self.status, self.raw
+        return self.status, json.dumps(self.payload).encode("utf-8")
+
+
+class TestVeriphoneLookup(BaseCase):
+    def setUp(self):
+        super().setUp()
+        self._env = mock.patch.dict(os.environ, {"VERIPHONE_API_KEY": FAKE_VP_KEY})
+        self._env.start()
+
+    def tearDown(self):
+        self._env.stop()
+        super().tearDown()
+
+    def test_bearer_header_and_url_encoding(self):
+        rec = _VPRecorder(payload=VP_MOBILE)
+        res = cz.veriphone_lookup("+1 (202) 555-0123", requester=rec)
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(len(rec.calls), 1)
+        call = rec.calls[0]
+        self.assertTrue(call["url"].startswith("https://api.veriphone.io/v3/verify?"))
+        self.assertIn("phone=%2B12025550123", call["url"])
+        self.assertNotIn(FAKE_VP_KEY, call["url"])
+        self.assertNotIn("key=", call["url"])
+        self.assertNotIn("mode=", call["url"])
+        self.assertEqual(call["headers"].get("Authorization"), "Bearer " + FAKE_VP_KEY)
+        self.assertEqual(call["headers"].get("Accept"), "application/json")
+
+    def test_real_request_helper_sends_header_not_query(self):
+        import urllib.request
+        seen = {}
+
+        class Resp:
+            status = 200
+
+            def read(self, n=-1):
+                return json.dumps(VP_MOBILE).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            seen["url"] = req.full_url
+            seen["headers"] = {k.lower(): v for k, v in req.header_items()}
+            return Resp()
+
+        with mock.patch.object(urllib.request, "urlopen", side_effect=fake_urlopen):
+            res = cz.veriphone_lookup("+12025550123")
+        self.assertEqual(res["status"], "ok")
+        self.assertNotIn(FAKE_VP_KEY, seen["url"])
+        self.assertEqual(seen["headers"].get("authorization"), "Bearer " + FAKE_VP_KEY)
+
+    def test_parse_mobile_fixed_voip(self):
+        for payload, kind, label in ((VP_MOBILE, "mobile", "Movil"), (VP_FIXED, "fixed_line", "Fijo"),
+                                     (VP_VOIP, "voip", "VoIP")):
+            with self.subTest(kind=kind):
+                res = cz.veriphone_lookup("+12025550123", requester=_VPRecorder(payload=payload))
+                self.assertEqual(res["status"], "ok")
+                self.assertEqual(res["data"]["phone_type"], kind)
+                text = "\n".join(cz.format_veriphone_section(res))
+                self.assertIn(f"{label} ({kind})", text)
+                self.assertIn(payload["country"], text)
+                self.assertIn(payload["country_code"], text)
+                if payload["phone_region"]:
+                    self.assertIn(payload["phone_region"], text)
+                if payload["carrier"]:
+                    self.assertIn(payload["carrier"], text)
+                self.assertIn(payload["timezone"][0], text)
+                self.assertIn(payload["e164"], text)
+                self.assertIn("mode=current", text)
+                self.assertNotIn(FAKE_VP_KEY, text)
+
+    def test_timezones_plural_field(self):
+        payload = dict(VP_MOBILE)
+        payload.pop("timezone")
+        payload["timezones"] = ["America/New_York", "America/Chicago"]
+        res = cz.veriphone_lookup("+12025550123", requester=_VPRecorder(payload=payload))
+        self.assertEqual(res["data"]["timezone"], "America/New_York, America/Chicago")
+
+    def test_missing_key_skips_without_request(self):
+        rec = _VPRecorder(payload=VP_MOBILE)
+        with mock.patch.dict(os.environ, {"VERIPHONE_API_KEY": "   "}):
+            res = cz.veriphone_lookup("+12025550123", requester=rec)
+        self.assertEqual(res["status"], "skipped")
+        self.assertEqual(rec.calls, [])
+        text = "\n".join(cz.format_veriphone_section(res))
+        self.assertIn('export VERIPHONE_API_KEY="tu_clave"', text)
+        self.assertIn("1,000 consultas gratis/mes", text)
+        self.assertIn("sin tarjeta", text)
+
+    def test_http_errors(self):
+        for code, needle in ((401, "HTTP 401"), (402, "HTTP 402"), (403, "HTTP 403"), (429, "HTTP 429"),
+                             (500, "HTTP 500"), (503, "HTTP 503"), (400, "HTTP 400")):
+            with self.subTest(code=code):
+                body = {"status": "error", "code": code, "message": "bad key " + FAKE_VP_KEY}
+                res = cz.veriphone_lookup("+12025550123", requester=_VPRecorder(status=code, payload=body))
+                self.assertEqual(res["status"], "error")
+                self.assertIn(needle, res["message"])
+                self.assertNotIn(FAKE_VP_KEY, res["message"])
+                self.assertIn("[REDACTED]", res["message"])
+
+    def test_timeout_and_network_errors(self):
+        import socket
+        import urllib.error
+        for exc in (socket.timeout("timed out"), TimeoutError("timed out"),
+                    urllib.error.URLError(socket.timeout("timed out"))):
+            with self.subTest(exc=type(exc).__name__):
+                res = cz.veriphone_lookup("+12025550123", requester=_VPRecorder(exc=exc))
+                self.assertEqual(res["status"], "error")
+                self.assertIn("tiempo de espera", res["message"])
+        res = cz.veriphone_lookup("+12025550123",
+                                  requester=_VPRecorder(exc=urllib.error.URLError("fallo " + FAKE_VP_KEY)))
+        self.assertEqual(res["status"], "error")
+        self.assertIn("No se pudo consultar Veriphone", res["message"])
+        self.assertNotIn(FAKE_VP_KEY, res["message"])
+
+    def test_invalid_json(self):
+        res = cz.veriphone_lookup("+12025550123", requester=_VPRecorder(status=200, raw=b"<html>no json</html>"))
+        self.assertEqual(res["status"], "error")
+        self.assertIn("JSON", res["message"])
+        res = cz.veriphone_lookup("+12025550123", requester=_VPRecorder(status=200, raw=b"[1, 2]"))
+        self.assertEqual(res["status"], "error")
+
+    def test_phone_valid_false(self):
+        res = cz.veriphone_lookup("+12025550123", requester=_VPRecorder(payload=VP_INVALID))
+        self.assertEqual(res["status"], "invalid")
+        text = "\n".join(cz.format_veriphone_section(res))
+        self.assertIn("Numero valido : No", text)
+        self.assertIn("too_short", text)
+
+    def test_api_status_error_in_200(self):
+        res = cz.veriphone_lookup("+12025550123",
+                                  requester=_VPRecorder(payload={"status": "error", "message": "x"}))
+        self.assertEqual(res["status"], "error")
+
+
+class TestSpyDialerLink(unittest.TestCase):
+    def test_us_number(self):
+        text = "\n".join(cz.format_spydialer_section("+12025550123"))
+        self.assertIn("202-555-0123", text)
+        self.assertIn("https://www.spydialer.com/", text)
+        self.assertIn("solo EE. UU.", text)
+        self.assertEqual(cz.nanp_display_number("+1 (202) 555-0123"), "202-555-0123")
+        self.assertEqual(cz.nanp_display_number("1 202 555 0123"), "202-555-0123")
+
+    def test_non_us_number(self):
+        text = "\n".join(cz.format_spydialer_section("+525555550123"))
+        self.assertNotIn("spydialer.com", text)
+        self.assertIn("solo cubre numeros de EE. UU.", text)
+        self.assertIsNone(cz.nanp_display_number("+525555550123"))
+        self.assertIsNone(cz.nanp_display_number("+2025550123"))
+
+
+class TestPhoneExtrasIntegration(BaseCase):
+    def setUp(self):
+        super().setUp()
+        self._saved_choice = cz.PDF_CHOICE
+        cz.PDF_CHOICE = None
+        self._env = mock.patch.dict(os.environ, {"VERIPHONE_API_KEY": FAKE_VP_KEY})
+        self._env.start()
+
+    def tearDown(self):
+        self._env.stop()
+        cz.PDF_CHOICE = self._saved_choice
+        super().tearDown()
+
+    def pdfs(self):
+        return sorted(PDFS.glob("*.pdf")) if PDFS.exists() else []
+
+    def pdf_text(self, path):
+        p = subprocess.run(["pdftotext", "-layout", str(path), "-"], capture_output=True, text=True)
+        return p.stdout
+
+    def fake_vp(self, payload=VP_MOBILE, status=200):
+        body = json.dumps(payload).encode()
+        return mock.patch.object(cz, "_veriphone_request", return_value=(status, body))
+
+    def run_pi(self, number, **kw):
+        cp = subprocess.CompletedProcess([], 0, stdout="Results for local\nCountry: US\n", stderr="")
+        with mock.patch.object(cz, "ensure_tool", return_value="/x/bin/phoneinfoga"), \
+             mock.patch.object(cz.subprocess, "run", return_value=cp):
+            return self.capture(cz.run_phoneinfoga, number, **kw)
+
+    def assert_no_key_anywhere(self, out):
+        self.assertNotIn(FAKE_VP_KEY, out)
+        for f in list(self.results.rglob("*")) + self.pdfs():
+            if f.is_file():
+                self.assertNotIn(FAKE_VP_KEY.encode(), f.read_bytes(), str(f))
+
+    @with_phonenumbers
+    def test_option8_pdf_with_key(self):
+        with self.fake_vp() as req:
+            info, out = self.capture(cz.phone_lookup, "+12025550123", want_pdf=True)
+        self.assertIsNotNone(info)
+        self.assertEqual(req.call_args.kwargs["headers"]["Authorization"], "Bearer " + FAKE_VP_KEY)
+        self.assertNotIn(FAKE_VP_KEY, req.call_args.args[0])
+        for needle in ("Washington D.C.", "Example Wireless", "Movil (mobile)", "Washington, DC",
+                       "America/New_York", "202-555-0123", "https://www.spydialer.com/"):
+            self.assertIn(needle, out)
+        txt = next((self.results / "phone").glob("*.txt")).read_text(encoding="utf-8")
+        self.assertIn("Example Wireless", txt)
+        self.assertIn("https://www.spydialer.com/", txt)
+        pdfs = self.pdfs()
+        self.assertEqual(len(pdfs), 1)
+        self.assertEqual(pdfs[0].parent.name, "cazador-resultados")
+        self.assertTrue(pdfs[0].name.startswith("phone_"))
+        self.assertEqual(list(self.results.rglob("*.pdf")), [])
+        if shutil.which("pdftotext"):
+            text = self.pdf_text(pdfs[0])
+            for needle in ("Example Wireless", "Movil (mobile)", "202-555-0123", "https://www.spydialer.com/"):
+                self.assertIn(needle, text)
+        self.assertIn(b"/URI (https://www.spydialer.com/)", pdfs[0].read_bytes())
+        self.assert_no_key_anywhere(out)
+
+    @with_phonenumbers
+    def test_option8_no_pdf_prints_and_creates_nothing(self):
+        with self.fake_vp():
+            _, out = self.capture(cz.phone_lookup, "+12025550123", want_pdf=False)
+        self.assertIn("Example Wireless", out)
+        self.assertIn("https://www.spydialer.com/", out)
+        self.assertIn("PDF omitido", out)
+        self.assertEqual(self.pdfs(), [])
+        self.assert_no_key_anywhere(out)
+
+    @with_phonenumbers
+    def test_option8_without_key_hint(self):
+        with mock.patch.dict(os.environ, {"VERIPHONE_API_KEY": ""}), \
+             mock.patch.object(cz, "_veriphone_request", side_effect=AssertionError("sin red")):
+            _, out = self.capture(cz.phone_lookup, "+525555550123", want_pdf=True)
+        self.assertIn("VERIPHONE_API_KEY no definida", out)
+        self.assertIn("Ciudad de M", out)
+        self.assertNotIn("spydialer.com", out)
+        self.assertIn("solo cubre numeros de EE. UU.", out)
+        self.assertEqual(len(self.pdfs()), 1)
+
+    @with_phonenumbers
+    def test_option8_error_does_not_crash(self):
+        with mock.patch.object(cz, "_veriphone_request", return_value=(401, b'{"message":"bad"}')):
+            info, out = self.capture(cz.phone_lookup, "+12025550123", want_pdf=False)
+        self.assertIsNotNone(info)
+        self.assertIn("HTTP 401", out)
+        self.assertNotIn("Traceback", out)
+        self.assert_no_key_anywhere(out)
+
+    @with_phonenumbers
+    def test_whatsapp_does_not_call_veriphone(self):
+        with mock.patch.object(cz, "ensure_python_package", return_value=PHONENUMBERS), \
+             mock.patch.object(cz, "_veriphone_request", side_effect=AssertionError("no debe consultar")) as req:
+            info = cz.phone_lookup("+12025550123", save=False)
+        self.assertIsNotNone(info)
+        req.assert_not_called()
+
+    def test_option9_pdf_with_key(self):
+        with self.fake_vp(VP_FIXED):
+            ok, out = self.run_pi("+12025550123", want_pdf=True)
+        self.assertTrue(ok)
+        for needle in ("Results for local", "Country: US", "Example Telecom", "Fijo (fixed_line)",
+                       "Toronto, ON", "202-555-0123", "https://www.spydialer.com/"):
+            self.assertIn(needle, out)
+        txt = next((self.results / "phoneinfoga").glob("*.txt")).read_text(encoding="utf-8")
+        self.assertIn("Country: US", txt)
+        self.assertIn("Example Telecom", txt)
+        pdfs = self.pdfs()
+        self.assertEqual(len(pdfs), 1)
+        self.assertTrue(pdfs[0].name.startswith("phoneinfoga_"))
+        self.assertEqual(pdfs[0].parent.name, "cazador-resultados")
+        if shutil.which("pdftotext"):
+            text = self.pdf_text(pdfs[0])
+            self.assertIn("Example Telecom", text)
+            self.assertIn("https://www.spydialer.com/", text)
+        self.assertIn(b"/URI (https://www.spydialer.com/)", pdfs[0].read_bytes())
+        self.assert_no_key_anywhere(out)
+
+    def test_option9_no_pdf(self):
+        with self.fake_vp():
+            ok, out = self.run_pi("+12025550123", want_pdf=False)
+        self.assertTrue(ok)
+        self.assertIn("Example Wireless", out)
+        self.assertIn("PDF omitido", out)
+        self.assertEqual(self.pdfs(), [])
+        self.assert_no_key_anywhere(out)
+
+    def test_option9_without_key_and_non_us(self):
+        with mock.patch.dict(os.environ, {"VERIPHONE_API_KEY": ""}), \
+             mock.patch.object(cz, "_veriphone_request", side_effect=AssertionError("sin red")):
+            ok, out = self.run_pi("+525555550123", want_pdf=False)
+        self.assertTrue(ok)
+        self.assertIn("VERIPHONE_API_KEY no definida", out)
+        self.assertNotIn("spydialer.com", out)
+        self.assertEqual(self.pdfs(), [])
+
+    def test_option9_failure_skips_extras(self):
+        cp = subprocess.CompletedProcess([], 1, stdout="", stderr="bad\n")
+        with mock.patch.object(cz, "ensure_tool", return_value="/x/bin/phoneinfoga"), \
+             mock.patch.object(cz.subprocess, "run", return_value=cp), \
+             mock.patch.object(cz, "_veriphone_request", side_effect=AssertionError("no debe consultar")) as req:
+            ok, out = self.capture(cz.run_phoneinfoga, "+12025550123", want_pdf=False)
+        self.assertFalse(ok)
+        req.assert_not_called()
+
+    def test_cli_flags_pdf_and_no_pdf(self):
+        env_results = Path(self._tmp.name) / "cli" / "results"
+        env = dict(os.environ, CAZADOR_RESULTS_DIR=str(env_results), VERIPHONE_API_KEY="")
+        for flag, expect_pdf in (("--no-pdf", False), ("--pdf", True)):
+            with self.subTest(flag=flag):
+                p = subprocess.run([sys.executable, str(SCRIPT), "--phone", "12025550123", flag, "--no-anim"],
+                                   input="", capture_output=True, text=True, env=env, timeout=60)
+                if PHONENUMBERS is None and ".venv" not in sys.executable:
+                    pass
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertIn("Spy Dialer", p.stdout)
+                self.assertIn("VERIPHONE_API_KEY no definida", p.stdout)
+                pdf_dir = env_results.parent / "cazador-resultados"
+                found = list(pdf_dir.glob("*.pdf")) if pdf_dir.exists() else []
+                if expect_pdf:
+                    self.assertTrue(found)
+                else:
+                    self.assertEqual(found, [])
+                for f in found:
+                    f.unlink()

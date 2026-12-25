@@ -1507,11 +1507,18 @@ def phone_lookup(phone, save=True, want_pdf=None):
     if not valid:
         print("[!] El numero se pudo leer pero no parece un numero valido.")
 
+    # Veriphone (opcional) y enlace a Spy Dialer: solo en Info de Telefono (save=True), no en WhatsApp.
+    extra = ""
+    if save:
+        extra = phone_extra_sections(info["e164"])
+        print(extra, end="")
+
     if save:
         content = "Info de Telefono - CazadorRecon v" + VERSION + "\n"
         content += f"Fecha: {datetime.now().isoformat(timespec='seconds')}\n"
         for key, value in info.items():
             content += f"{key}: {value}\n"
+        content += extra
         path = save_text("phone", f"{sanitize_filename(info['e164'], 'telefono')}_{timestamp()}.txt", content)
         info["archivo"] = str(path)
         print(f"[+] Resultado guardado en: {path}")
@@ -1534,6 +1541,247 @@ def _phone_type_name(phonenumbers, ntype):
         phonenumbers.PhoneNumberType.VOICEMAIL: "Buzon de voz",
     }
     return names.get(ntype, "Desconocido")
+
+
+# ---------------------------------------------------------------------------
+# Veriphone (opcional, VERIPHONE_API_KEY) y enlace rapido a Spy Dialer
+# Se agregan a Info de Telefono (opcion 8) y PhoneInfoga (opcion 9).
+# ---------------------------------------------------------------------------
+
+VERIPHONE_ENDPOINT = "https://api.veriphone.io/v3/verify"
+VERIPHONE_TIMEOUT = 15
+VERIPHONE_HINT = ('[i] Veriphone: VERIPHONE_API_KEY no definida. Para ver operador, region/ciudad y tipo de linea: '
+                  'export VERIPHONE_API_KEY="tu_clave" (1,000 consultas gratis/mes en veriphone.io, sin tarjeta).')
+VERIPHONE_PORTABILITY_NOTE = ("Nota: la consulta estandar indica el operador original del rango. "
+                              "El operador actual tras portabilidad (mode=current) es de pago en Veriphone.")
+SPYDIALER_URL = "https://www.spydialer.com/"
+
+_VERIPHONE_TYPES = {
+    "mobile": "Movil",
+    "fixed_line": "Fijo",
+    "voip": "VoIP",
+    "toll_free": "Gratuito",
+    "fixed_line_or_mobile": "Fijo o movil",
+    "premium_rate": "Tarifa premium",
+    "shared_cost": "Costo compartido",
+    "personal_number": "Numero personal",
+    "pager": "Pager",
+    "uan": "UAN",
+    "voicemail": "Buzon de voz",
+    "short_code": "Codigo corto",
+    "emergency": "Emergencia",
+}
+
+_VERIPHONE_HTTP_ERRORS = {
+    400: "Veriphone rechazo la consulta (HTTP 400): parametro faltante o no valido.",
+    401: "Veriphone no reconoce la clave (HTTP 401). Revisa VERIPHONE_API_KEY.",
+    402: "Veriphone: sin creditos disponibles (HTTP 402). Espera al reinicio mensual o revisa tu plan.",
+    403: "Veriphone: la cuenta aun no tiene el correo confirmado (HTTP 403).",
+    404: "Veriphone respondio HTTP 404.",
+    429: "Veriphone: demasiadas consultas (HTTP 429). Intenta mas tarde.",
+}
+
+
+def _veriphone_request(url, headers=None, timeout=VERIPHONE_TIMEOUT):
+    """GET a Veriphone con urllib (sin dependencias). Devuelve (status, bytes); los errores HTTP devuelven su cuerpo."""
+    import urllib.error
+    import urllib.request
+
+    req = urllib.request.Request(url, headers=dict(headers or {}), method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return (getattr(resp, "status", None) or resp.getcode()), resp.read(1024 * 1024)
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read(1024 * 1024)
+        except Exception:
+            body = b""
+        return e.code, body
+
+
+def _veriphone_text(value, key, max_len=120):
+    """Texto limpio de la respuesta, sin la clave si apareciera por accidente."""
+    if value is None or isinstance(value, (dict, list)):
+        return ""
+    if isinstance(value, bool):
+        return "Si" if value else "No"
+    return _redact_secret(_clean_text(str(value), max_len), key)
+
+
+def veriphone_lookup(number, api_key=None, requester=None):
+    """
+    Consulta estandar de Veriphone v3 (1 credito; sin mode=current).
+    La clave se lee de VERIPHONE_API_KEY y se envia solo en la cabecera Authorization: Bearer.
+    Devuelve {"status": "skipped" | "ok" | "invalid" | "error", "message": str, "data": dict}.
+    La clave nunca aparece en los mensajes (se redacta).
+    """
+    import json
+    import socket
+    import urllib.parse
+
+    key = (api_key if api_key is not None else os.environ.get("VERIPHONE_API_KEY", "")).strip()
+    if not key:
+        return {"status": "skipped", "message": VERIPHONE_HINT, "data": {}}
+
+    def fail(msg):
+        return {"status": "error", "message": _redact_secret(msg, key), "data": {}}
+
+    phone = normalize_phone_arg(number) or str(number or "").strip()
+    url = VERIPHONE_ENDPOINT + "?" + urllib.parse.urlencode({"phone": phone})
+    headers = {
+        "Authorization": "Bearer " + key,
+        "Accept": "application/json",
+        "User-Agent": HTTP_USER_AGENT,
+    }
+    requester = requester or _veriphone_request
+    try:
+        status, body = requester(url, headers=headers, timeout=VERIPHONE_TIMEOUT)
+    except (socket.timeout, TimeoutError):
+        return fail("Veriphone no respondio a tiempo (tiempo de espera agotado).")
+    except Exception as e:
+        reason = getattr(e, "reason", e)
+        if isinstance(reason, (socket.timeout, TimeoutError)):
+            return fail("Veriphone no respondio a tiempo (tiempo de espera agotado).")
+        detail = _clean_text(str(reason) or e.__class__.__name__, 160)
+        return fail(f"No se pudo consultar Veriphone: {detail}")
+
+    try:
+        payload = json.loads(body.decode("utf-8", errors="replace") if isinstance(body, (bytes, bytearray)) else body)
+    except (ValueError, AttributeError, TypeError):
+        payload = None
+
+    try:
+        status = int(status)
+    except (TypeError, ValueError):
+        status = 0
+
+    if status != 200:
+        msg = _VERIPHONE_HTTP_ERRORS.get(status)
+        if msg is None:
+            if 500 <= status <= 599:
+                msg = f"Veriphone tuvo un error interno (HTTP {status}). Intenta mas tarde."
+            else:
+                msg = f"Veriphone respondio HTTP {status}."
+        if isinstance(payload, dict) and payload.get("message"):
+            msg += " " + _veriphone_text(payload.get("message"), key, 200)
+        return fail(msg)
+
+    if not isinstance(payload, dict):
+        return fail("Veriphone devolvio una respuesta que no es JSON valido.")
+
+    api_status = str(payload.get("status") or "").lower()
+    if api_status and api_status != "success":
+        detail = _veriphone_text(payload.get("message"), key, 200)
+        return fail("Veriphone no pudo verificar el numero." + (f" {detail}" if detail else ""))
+
+    data = {}
+    for field in ("phone", "phone_type", "phone_region", "country", "country_code", "country_prefix",
+                  "international_number", "local_number", "e164", "carrier", "reason"):
+        data[field] = _veriphone_text(payload.get(field), key)
+    tz = payload.get("timezone", payload.get("timezones"))
+    if isinstance(tz, (list, tuple)):
+        data["timezone"] = ", ".join(t for t in (_veriphone_text(x, key, 60) for x in tz) if t)
+    else:
+        data["timezone"] = _veriphone_text(tz, key, 200)
+    valid = payload.get("phone_valid")
+    data["phone_valid"] = valid if isinstance(valid, bool) else None
+
+    if valid is False:
+        reason = data.get("reason")
+        msg = "Veriphone indica que el numero no es valido." + (f" Motivo: {reason}." if reason else "")
+        return {"status": "invalid", "message": _redact_secret(msg, key), "data": data}
+    return {"status": "ok", "message": "", "data": data}
+
+
+def _veriphone_type_label(phone_type):
+    raw = (phone_type or "").strip()
+    if not raw:
+        return "Desconocido"
+    label = _VERIPHONE_TYPES.get(raw.lower())
+    return f"{label} ({raw})" if label else raw
+
+
+def format_veriphone_section(result):
+    """Lineas de la seccion Veriphone para pantalla, .txt y PDF."""
+    lines = ["", "[+] Veriphone (operador, region y tipo de linea):"]
+    status = result.get("status")
+    if status == "skipped":
+        lines[1] = "[i] Veriphone (opcional):"
+        lines.append("    " + result.get("message", VERIPHONE_HINT).replace("[i] ", "", 1))
+        return lines
+    if status == "error":
+        lines.append("    [!] " + result.get("message", "No se pudo consultar Veriphone."))
+        return lines
+    data = result.get("data") or {}
+    if status == "invalid":
+        lines.append("    Numero valido : No")
+        lines.append("    " + result.get("message", ""))
+        if data.get("country") or data.get("country_code"):
+            lines.append(f"    Pais          : {_country_label(data)}")
+        return lines
+
+    def val(v):
+        return v if v else "Desconocido"
+
+    lines.append(f"    Numero valido : {'Si' if data.get('phone_valid') else 'Desconocido'}")
+    lines.append(f"    Pais          : {_country_label(data)}")
+    lines.append(f"    Region/Ciudad : {val(data.get('phone_region'))}")
+    lines.append(f"    Operador      : {val(data.get('carrier'))}")
+    lines.append(f"    Tipo de linea : {_veriphone_type_label(data.get('phone_type'))}")
+    lines.append(f"    Zona horaria  : {val(data.get('timezone'))}")
+    lines.append(f"    E.164         : {val(data.get('e164') or data.get('phone'))}")
+    if data.get("international_number"):
+        lines.append(f"    Internacional : {data['international_number']}")
+    if data.get("local_number"):
+        lines.append(f"    Formato local : {data['local_number']}")
+    lines.append("    " + VERIPHONE_PORTABILITY_NOTE)
+    return lines
+
+
+def _country_label(data):
+    country = data.get("country") or ""
+    code = data.get("country_code") or ""
+    if country and code:
+        return f"{country} ({code})"
+    return country or code or "Desconocido"
+
+
+def nanp_display_number(number):
+    """Si el numero es +1 seguido de 10 digitos (NANP), devuelve 'XXX-XXX-XXXX'; si no, None."""
+    clean = normalize_phone_arg(number)
+    if not clean:
+        return None
+    digits = clean[1:]
+    if len(digits) == 11 and digits.startswith("1"):
+        d = digits[1:]
+        return f"{d[:3]}-{d[3:6]}-{d[6:]}"
+    return None
+
+
+def format_spydialer_section(number):
+    """Enlace rapido a Spy Dialer (solo +1). No consulta ni extrae datos del sitio."""
+    display = nanp_display_number(number)
+    if not display:
+        return ["", "[i] Spy Dialer: solo cubre numeros de EE. UU. (+1); no se muestra el enlace."]
+    return [
+        "",
+        "[+] Spy Dialer (solo EE. UU., gratis, sin API oficial):",
+        f"    Numero para copiar y pegar: {display}",
+        SPYDIALER_URL,
+        "    Abre el enlace y pega el numero en el buscador (el enlace no lo envia solo).",
+    ]
+
+
+def phone_extra_sections(number, veriphone_requester=None):
+    """Secciones extra (Veriphone + Spy Dialer) para Info de Telefono y PhoneInfoga. Nunca lanza errores."""
+    try:
+        result = veriphone_lookup(number, requester=veriphone_requester)
+    except Exception as e:  # defensa extra: nunca romper la herramienta
+        key = os.environ.get("VERIPHONE_API_KEY", "").strip()
+        result = {"status": "error", "data": {},
+                  "message": _redact_secret(f"No se pudo consultar Veriphone: {e.__class__.__name__}", key)}
+    lines = format_veriphone_section(result) + format_spydialer_section(number)
+    return "\n".join(lines) + "\n"
 
 
 def normalize_phone_arg(phone):
@@ -1590,6 +1838,12 @@ def run_phoneinfoga(phone=None, want_pdf=None):
         print(output, end="" if output.endswith("\n") else "\n")
     if result.returncode != 0:
         return report_result("phoneinfoga", result.returncode)
+    # Veriphone (opcional) y enlace a Spy Dialer, despues de la salida propia de PhoneInfoga.
+    extra = phone_extra_sections(number)
+    print(extra, end="")
+    if output and not output.endswith("\n"):
+        output += "\n"
+    output += extra
     path = save_text("phoneinfoga", f"{sanitize_filename(number, 'telefono')}_{timestamp()}.txt", output)
     ok = report_result("phoneinfoga", 0, path)
     finish_text_report("phoneinfoga", path.stem, "PhoneInfoga", number, output, want_pdf=want_pdf, txt_path=path)

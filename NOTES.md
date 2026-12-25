@@ -234,3 +234,12 @@ Pedido del usuario: todos los PDF en una carpeta `cazador-resultados`, y que cad
 - **Maigret:** ahora se captura su salida para incluirla en el PDF y se imprime en pantalla igual que antes.
 - `.gitignore` incluye `cazador-resultados/`.
 - Pruebas nuevas: `TestPdfCentralFolder`, `TestAskWantPdf`, `TestWantPdfPerTool`.
+
+## Veriphone (opcional) y enlace a Spy Dialer (actualizacion posterior)
+
+Pedido del usuario: en Info de Telefono y PhoneInfoga faltaban operador, estado/ciudad y tipo de linea, y queria algo facil y rapido como Spy Dialer.
+
+- **Veriphone v3:** `veriphone_lookup()` consulta `GET https://api.veriphone.io/v3/verify?phone=<E.164 codificado>` con `urllib` (sin dependencias) y la clave de `VERIPHONE_API_KEY` solo en `Authorization: Bearer`. Consulta estandar (1 credito), sin `mode=current` (de pago en el plan gratis). Sin clave: se omite con el consejo `export VERIPHONE_API_KEY="tu_clave"`. Errores 400/401/402/403/429/5xx, tiempo de espera, red, JSON invalido y `phone_valid: false` se manejan sin romper la herramienta; la clave se redacta de los mensajes.
+- **Spy Dialer:** `format_spydialer_section()` muestra `https://www.spydialer.com/` y el numero `XXX-XXX-XXXX` solo para `+1` + 10 digitos. No hay scraping. El enlace va solo en su linea para que `write_text_pdf()` lo convierta en enlace clicable.
+- **Integracion:** `phone_extra_sections()` se agrega en `phone_lookup()` solo cuando `save=True` (asi WhatsApp OSINT, que usa `save=False`, no cambia ni gasta creditos) y en `run_phoneinfoga()` despues de la salida de PhoneInfoga, solo si termino bien. Se incluye en pantalla, `.txt` y PDF.
+- Pruebas nuevas: `TestVeriphoneLookup`, `TestSpyDialerLink`, `TestPhoneExtrasIntegration` (simuladas, sin red).

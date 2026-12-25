@@ -159,6 +159,19 @@ Requieren claves de API en variables de entorno / `.env`: `numverify` (`NUMVERIF
 
 Termux: los binarios publicados para Linux estan enlazados estaticamente (no dependen de glibc), pero no se probo en un Android real. Si el binario no se ejecuta, una alternativa es `pkg install golang && go install github.com/sundowndev/phoneinfoga/v2@latest`.
 
+## Veriphone (opcional) y enlace a Spy Dialer en Info de Telefono y PhoneInfoga
+
+Las opciones **8 (Info de Telefono)** y **9 (PhoneInfoga)**, y los flags `--phone` y `--phoneinfoga`, agregan al final de sus resultados dos secciones extra. La salida propia de cada herramienta (`phonenumbers` en la opcion 8; `local` y `googlesearch` en PhoneInfoga) no cambia. Las secciones aparecen en pantalla, en el `.txt` de `results/phone/` o `results/phoneinfoga/` y en el PDF de `cazador-resultados/` cuando respondes `yes` o usas `--pdf`. Con `no` o `--no-pdf` no se crea PDF.
+
+- **Veriphone (opcional):** si defines `VERIPHONE_API_KEY`, CazadorRecon hace la consulta estandar `GET https://api.veriphone.io/v3/verify?phone=<numero>` y muestra validez, pais, region/ciudad (`phone_region`), operador (`carrier`), tipo de linea (`phone_type`: movil, fijo, VoIP, gratuito...), zona horaria y formatos E.164, internacional y local. La clave se envia solo en la cabecera `Authorization: Bearer <clave>`, nunca en la URL, y nunca se imprime ni se guarda en `.txt` o PDF (se borra de cualquier mensaje de error).
+
+```bash
+export VERIPHONE_API_KEY="tu_clave"   # opcional: 1,000 consultas gratis al mes en https://veriphone.io, sin tarjeta
+```
+
+  Sin la clave, la seccion solo muestra ese consejo y no hace ninguna consulta. La consulta estandar indica el operador original del rango; el operador actual tras portabilidad (`mode=current`) es de pago en Veriphone y no se usa. Los errores (clave invalida HTTP 401, sin creditos HTTP 402, correo sin confirmar HTTP 403, HTTP 429, errores del servidor, tiempo de espera, respuesta no valida o numero no valido) se muestran con un aviso corto sin detener la herramienta.
+- **Spy Dialer (enlace rapido):** para numeros `+1` seguidos de 10 digitos se muestra `https://www.spydialer.com/` junto al numero en formato `XXX-XXX-XXXX` para copiarlo y pegarlo en el buscador. El enlace no envia el numero solo. En el PDF el enlace es clicable. Spy Dialer es gratis, solo cubre EE. UU. y no tiene API oficial; CazadorRecon no consulta ni extrae datos de ese sitio. Para otros paises se indica en una linea que Spy Dialer solo cubre EE. UU.
+
 ## Animacion de inicio
 
 Al abrir el menu interactivo (`python cazadorrecon.py` o `--menu`) se muestra una animacion ASCII de un cazador que apunta y le dispara a un ave, y al final aparece el banner `CazadorRecon v21.0`. Dura unos 2 segundos, tiene 12 cuadros y mide como maximo 56 columnas, para que se vea bien en Termux.
