@@ -208,3 +208,18 @@ Pedido del usuario: descargar fotos de perfil publicas y buscar imagenes similar
 - **Gravatar 404:** se informa sin fallar, se guardan `.txt` y `.pdf` con los enlaces de subida manual (sin el correo, solo el hash parcial) y el codigo de salida es 1.
 - Archivos nuevos en `results/images/` (ignorado por git).
 - Pruebas nuevas: `TestImageHelpers`, `TestImageDownloads`, `TestSerpApiImage`, `TestImageMenuCli` (red simulada, clave ficticia `fake-serpapi-key`); se actualizaron las pruebas que salian con la opcion 13.
+
+## WHOIS, ExifTool, theHarvester e IP Geolocation (actualizacion posterior)
+
+Pedido del usuario: agregar WHOIS, ExifTool, theHarvester y geolocalizacion de IP.
+
+- **Menu:** se agregaron 14 WHOIS / Reconocimiento de Dominio, 15 ExifTool (Metadatos de Archivos / Fotos), 16 theHarvester (OSINT de Dominio) y 17 IP Geolocation / Recon; Salir pasa a 18. Las opciones 1-13 no cambian.
+- **CLI:** `--whois DOMINIO`, `--exif ARCHIVO`, `--clean` (solo con `--exif`), `--harvester DOMINIO`, `--harvester-sources FUENTES` (solo con `--harvester`) y `--ip IP_O_DOMINIO`.
+- **Instalacion bajo demanda:** `ensure_system_tool()` usa pkg/apt/brew como HTTrack y respeta `--no-auto-install`. Paquetes: `whois`; `exiftool` (Termux) / `libimage-exiftool-perl` (Debian/Kali); `mat2`; `theharvester` (Kali).
+- **theHarvester:** no esta en los repositorios de Debian ni, normalmente, en Termux. PyPI solo tiene un `0.0.1` vacio y la rama `main` actual exige Python >= 3.14, asi que el respaldo instala la etiqueta 4.11.1 desde GitHub (Python >= 3.12). Fuentes por defecto: `crtsh,certspotter,hackertarget,rapiddns,duckduckgo`; `anubis` ya no esta en la lista de fuentes de 4.11.1. theHarvester crea `~/.theHarvester/proxies.yaml` la primera vez y recorta el nombre de `-f` en el ultimo punto, por eso los archivos usan guiones bajos.
+- **WHOIS sin binario o con puerto 43 bloqueado:** respaldo RDAP por HTTPS (`rdap.org`), solo biblioteca estandar, redirecciones solo HTTPS.
+- **ExifTool / mat2:** `--` antes de la ruta; `--clean` nunca usa `mat2 --inplace` ni toca el original; no sobrescribe una copia `.cleaned` existente.
+- **IP:** las IPs no publicas (incluidas `198.18.0.0/15`, que Python considera privadas) no se envian a ipwho.is ni a ipinfo.io. En esta maquina de pruebas el DNS devolvio `198.18.x.x` (fake-ip), por eso `--ip example.com` se trato como privada.
+- **NetHunter rootless:** `whois`, `exiftool` y `mat2` se instalan con `pkg` dentro de Termux o con `apt` dentro de Kali; RDAP funciona aunque el puerto 43 este bloqueado.
+- Archivos nuevos en `results/whois/`, `results/exif/`, `results/harvester/` y `results/ip/` (ignorados por git).
+- Pruebas nuevas: `TestDomainValidationFour`, `TestWhoisModule`, `TestExifModule`, `TestHarvesterModule`, `TestIpModule`, `TestFourModulesCliMenu`; se actualizaron las pruebas que salian con la opcion 14.

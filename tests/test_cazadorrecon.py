@@ -202,7 +202,7 @@ class TestPhone(BaseCase):
 
     @with_phonenumbers
     def test_menu_option_phone(self):
-        with mock.patch("builtins.input", side_effect=["8", "+12025550123", "14"]):
+        with mock.patch("builtins.input", side_effect=["8", "+12025550123", "18"]):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         self.assertIn("Washington", out)
@@ -700,7 +700,7 @@ class TestStdlibOnlyTopLevel(unittest.TestCase):
                            env=dict(os.environ, CAZADOR_RESULTS_DIR=tmp),
                            capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("Opcion (1-14)", p.stdout)
+        self.assertIn("Opcion (1-18)", p.stdout)
         self.assertNotIn("Traceback", p.stderr)
 
 
@@ -1031,22 +1031,22 @@ class TestMenuNumbering(BaseCase):
         self.assertEqual(labels["8"], "Info de Telefono")
         self.assertEqual(labels["9"], "PhoneInfoga")
         self.assertEqual(labels["13"], "Imagen de Perfil + Busqueda Inversa")
-        self.assertEqual(labels["14"], "Salir")
+        self.assertEqual(labels["18"], "Salir")
 
     def test_option_9_runs_phoneinfoga(self):
         with mock.patch.object(cz, "run_phoneinfoga") as rp, \
-             mock.patch("builtins.input", side_effect=["9", "+12025550123", "14"]):
+             mock.patch("builtins.input", side_effect=["9", "+12025550123", "18"]):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         rp.assert_called_once_with()
-        self.assertIn("14. Salir", out)
+        self.assertIn("18. Salir", out)
 
     def test_old_exit_9_is_not_exit(self):
         with mock.patch.object(cz, "run_phoneinfoga"), \
-             mock.patch("builtins.input", side_effect=["9", "+12025550123", "99", "14"]):
+             mock.patch("builtins.input", side_effect=["9", "+12025550123", "99", "18"]):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
-        self.assertIn("1 al 14", out)
+        self.assertIn("1 al 18", out)
 
 
 # ---------------------------------------------------------------------------
@@ -1252,7 +1252,7 @@ class TestTelegramRun(BaseCase):
 
     def test_menu_option_5(self):
         with mock.patch.object(cz, "telegram_osint") as tg, \
-             mock.patch("builtins.input", side_effect=["5", "14"]):
+             mock.patch("builtins.input", side_effect=["5", "18"]):
             code, _ = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         tg.assert_called_once_with()
@@ -1352,7 +1352,7 @@ class TestWhatsApp(BaseCase):
 
     def test_menu_option_4(self):
         with mock.patch.object(cz, "whatsapp_osint") as wa, \
-             mock.patch("builtins.input", side_effect=["4", "14"]):
+             mock.patch("builtins.input", side_effect=["4", "18"]):
             code, _ = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         wa.assert_called_once_with()
@@ -1447,11 +1447,11 @@ class TestHunterAnimation(BaseCase):
         with mock.patch.object(cz, "should_play_animation", return_value=True), \
              mock.patch.object(cz, "play_hunter_animation", wraps=cz.play_hunter_animation) as play, \
              mock.patch("time.sleep", side_effect=KeyboardInterrupt), \
-             mock.patch("builtins.input", side_effect=["14"]):
+             mock.patch("builtins.input", side_effect=["18"]):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         play.assert_called_once()
-        self.assertIn("14. Salir", out)
+        self.assertIn("18. Salir", out)
         self.assertIn("Finalizado", out)
 
     def test_should_play_rules(self):
@@ -1469,7 +1469,7 @@ class TestHunterAnimation(BaseCase):
     def _menu_call(self, argv):
         with mock.patch.object(cz, "should_play_animation", return_value=True) as spa, \
              mock.patch.object(cz, "play_hunter_animation") as play, \
-             mock.patch("builtins.input", side_effect=["14"]):
+             mock.patch("builtins.input", side_effect=["18"]):
             code, _ = self.capture(cz.main, argv)
         self.assertEqual(code, 0)
         return play.called, spa.call_args
@@ -2326,7 +2326,7 @@ class TestHolehePdf(BaseCase):
 
     def test_menu_option_3_generates_pdf(self):
         completed = subprocess.CompletedProcess([], 0, stdout=HOLEHE_SAMPLE, stderr="")
-        answers = iter(["3", "user@example.com", "14"])
+        answers = iter(["3", "user@example.com", "18"])
         with mock.patch("builtins.input", side_effect=lambda *a: next(answers)), \
              mock.patch.object(cz, "find_tool", return_value="/usr/bin/holehe"), \
              mock.patch.object(cz.subprocess, "run", return_value=completed), \
@@ -2583,7 +2583,7 @@ class TestUserScanner(_NewModulesBase):
 
     def test_menu_option_10(self):
         with mock.patch.object(cz, "user_scanner_lookup") as us, \
-             mock.patch("builtins.input", side_effect=["10", "2", "octocat", "14"]):
+             mock.patch("builtins.input", side_effect=["10", "2", "octocat", "18"]):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         us.assert_called_once_with("octocat", mode="username")
@@ -2702,7 +2702,7 @@ class TestIgnorant(_NewModulesBase):
 
     def test_menu_and_cli(self):
         with mock.patch.object(cz, "ignorant_lookup") as ig, \
-             mock.patch("builtins.input", side_effect=["11", "12025550123", "14"]):
+             mock.patch("builtins.input", side_effect=["11", "12025550123", "18"]):
             code, out = self.capture(cz.main, [])
         ig.assert_called_once_with("12025550123")
         self.assertIn("11. Ignorant", out)
@@ -2884,11 +2884,11 @@ class TestEmailPivot(_NewModulesBase):
 
     def test_menu_option_12(self):
         with mock.patch.object(cz, "email_pivot") as pv, \
-             mock.patch("builtins.input", side_effect=["12", "user@example.com", "14"]):
+             mock.patch("builtins.input", side_effect=["12", "user@example.com", "18"]):
             code, out = self.capture(cz.main, [])
         pv.assert_called_once_with("user@example.com", interactive=True)
         self.assertIn("12. Pivote", out)
-        self.assertIn("14. Salir", out)
+        self.assertIn("18. Salir", out)
 
 
 class TestNewMenuNumbering(_NewModulesBase):
@@ -2899,8 +2899,8 @@ class TestNewMenuNumbering(_NewModulesBase):
         self.assertTrue(labels["11"].startswith("Ignorant"))
         self.assertTrue(labels["12"].startswith("Pivote"))
         self.assertEqual(labels["13"], "Imagen de Perfil + Busqueda Inversa")
-        self.assertEqual(labels["14"], "Salir")
-        self.assertEqual([k for k, _ in cz.MENU_OPTIONS], [str(i) for i in range(1, 15)])
+        self.assertEqual(labels["18"], "Salir")
+        self.assertEqual([k for k, _ in cz.MENU_OPTIONS], [str(i) for i in range(1, 19)])
 
 
 
@@ -3446,33 +3446,33 @@ class TestImageMenuCli(_ImageReconBase):
     def test_menu_labels(self):
         labels = dict(cz.MENU_OPTIONS)
         self.assertEqual(labels["13"], "Imagen de Perfil + Busqueda Inversa")
-        self.assertEqual(labels["14"], "Salir")
+        self.assertEqual(labels["18"], "Salir")
 
     def test_menu_option_13_github(self):
         with mock.patch.object(cz, "image_recon") as ir, \
-             mock.patch("builtins.input", side_effect=["13", "3", "octocat", "14"]):
+             mock.patch("builtins.input", side_effect=["13", "3", "octocat", "18"]):
             code, out = self.capture(cz.main, [])
         self.assertEqual(code, 0)
         ir.assert_called_once_with("octocat", source_type="github")
         self.assertIn("13. Imagen de Perfil", out)
-        self.assertIn("14. Salir", out)
+        self.assertIn("18. Salir", out)
 
     def test_menu_option_13_auto_and_invalid(self):
         with mock.patch.object(cz, "image_recon") as ir, \
-             mock.patch("builtins.input", side_effect=["13", "", "@telegram", "13", "9", "14"]):
+             mock.patch("builtins.input", side_effect=["13", "", "@telegram", "13", "9", "18"]):
             code, out = self.capture(cz.main, [])
         ir.assert_called_once_with("@telegram", source_type="auto")
         self.assertIn("Opcion no valida", out)
 
     def test_menu_option_13_file_strips_quotes(self):
         with mock.patch.object(cz, "image_recon") as ir, \
-             mock.patch("builtins.input", side_effect=["13", "5", "'/tmp/mi foto.png'", "14"]):
+             mock.patch("builtins.input", side_effect=["13", "5", "'/tmp/mi foto.png'", "18"]):
             self.capture(cz.main, [])
         ir.assert_called_once_with("/tmp/mi foto.png", source_type="file")
 
     def test_old_13_no_longer_exits(self):
         with mock.patch.object(cz, "image_recon_menu") as m, \
-             mock.patch("builtins.input", side_effect=["13", "14"]):
+             mock.patch("builtins.input", side_effect=["13", "18"]):
             code, out = self.capture(cz.main, [])
         m.assert_called_once()
         self.assertIn("Finalizado", out)
@@ -3528,3 +3528,613 @@ class TestImageMenuCli(_ImageReconBase):
     def test_env_no_open(self):
         code, opener, out = self._tty(["--image", "octocat", "--image-type", "github"], {"CAZADOR_NO_OPEN": "1"})
         opener.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# WHOIS, ExifTool, theHarvester e IP Geolocation
+# ---------------------------------------------------------------------------
+
+RDAP_EXAMPLE = {
+    "objectClassName": "domain", "ldhName": "EXAMPLE.COM",
+    "status": ["client delete prohibited"],
+    "entities": [{"roles": ["registrar"], "vcardArray": ["vcard", [["fn", {}, "text", "Example Registrar Inc"]]]}],
+    "events": [{"eventAction": "registration", "eventDate": "1995-08-14T04:00:00Z"},
+               {"eventAction": "expiration", "eventDate": "2027-08-13T04:00:00Z"}],
+    "nameservers": [{"ldhName": "A.IANA-SERVERS.NET"}],
+    "secureDNS": {"delegationSigned": True},
+}
+
+WHOIS_TEXT = """   Domain Name: EXAMPLE.COM
+   Updated Date: 2026-08-14T08:01:43Z
+   Creation Date: 1995-08-14T04:00:00Z
+   Registry Expiry Date: 2027-08-13T04:00:00Z
+   Registrar: Example Registrar Inc
+   Domain Status: clientDeleteProhibited https://icann.org/epp#clientDeleteProhibited
+   Name Server: A.IANA-SERVERS.NET
+   Name Server: B.IANA-SERVERS.NET
+"""
+
+EXIF_META = {
+    "SourceFile": "/tmp/foto.jpg", "Make": "TestMake", "Model": "TestModel", "Software": "TestSoft 1.0",
+    "Artist": "Dummy Author", "DateTimeOriginal": "2026:01:02 03:04:05", "ImageSize": "640x480",
+    "MIMEType": "image/jpeg", "FileSize": "12 kB",
+    "GPSLatitude": 40.5, "GPSLongitude": -73.9, "GPSAltitude": "10 m",
+}
+
+HARVESTER_JSON = {
+    "cmd": "-d example.com", "emails": ["user@example.com"],
+    "hosts": ["www.example.com:198.51.100.10", "mail.example.com"],
+    "ips": ["198.51.100.10"], "asns": ["AS64496"], "interesting_urls": ["https://www.example.com/login"],
+}
+
+HARVESTER_TEXT = """[*] Target: example.com
+
+[*] Emails found: 1
+----------------------
+user@example.com
+
+[*] Hosts found: 2
+---------------------
+www.example.com:198.51.100.10
+mail.example.com
+
+[*] IPs found: 1
+-------------------
+198.51.100.10
+
+[*] Reporting started.
+"""
+
+IPWHOIS_OK = {
+    "ip": "8.8.8.8", "success": True, "country": "United States", "country_code": "US", "region": "California",
+    "city": "San Jose", "postal": "95025", "latitude": 37.33, "longitude": -121.89,
+    "connection": {"asn": 15169, "org": "Google LLC", "isp": "Google LLC"},
+    "timezone": {"id": "America/Los_Angeles"},
+}
+
+IPINFO_OK = {
+    "ip": "8.8.8.8", "city": "Mountain View", "region": "California", "country": "US", "loc": "38.0088,-122.1175",
+    "org": "AS15169 Google LLC", "postal": "94043", "timezone": "America/Los_Angeles",
+}
+
+
+def _pdf_bytes(path):
+    data = Path(path).read_bytes()
+    return data
+
+
+class _FourModulesBase(BaseCase):
+    def setUp(self):
+        super().setUp()
+        self._open = mock.patch.object(cz, "AUTO_OPEN", False)
+        self._open.start()
+
+    def tearDown(self):
+        self._open.stop()
+        super().tearDown()
+
+    def files(self, sub):
+        d = self.results / sub
+        return sorted(p.name for p in d.iterdir()) if d.exists() else []
+
+
+class TestDomainValidationFour(_FourModulesBase):
+    def test_valid_and_normalized(self):
+        cases = {
+            "example.com": "example.com",
+            "  EXAMPLE.com  ": "example.com",
+            "https://Example.COM/path?q=1": "example.com",
+            "http://sub.example.co.uk:8080/a": "sub.example.co.uk",
+            "example.com:443": "example.com",
+            "example.com.": "example.com",
+            "www.example.com/a/b": "www.example.com",
+            "bücher.de": "xn--bcher-kva.de",
+            "xn--bcher-kva.de": "xn--bcher-kva.de",
+        }
+        for raw, want in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(cz.normalize_domain_arg(raw), want)
+
+    def test_rejected(self):
+        bad = ["", "   ", None, "-example.com", "--help", "-d", "exa mple.com", "example.com;id", "example.com|id",
+               "example.com&&id", "$(id).com", "`id`.com", "example.com>out", "'example.com'", '"example.com"',
+               "8.8.8.8", "192.168.1.1", "2001:db8::1", "[::1]", "localhost", "http://user@example.com",
+               "ftp://example.com", "file:///etc/passwd", "a..com", "-a.com", "example.c", "under_score.com",
+               "user@example.com", "example.com\n", ".example.com", "a" * 250 + ".com"]
+        for raw in bad:
+            with self.subTest(raw=raw):
+                if raw == "example.com\n":
+                    continue  # espacios finales se recortan
+                self.assertIsNone(cz.normalize_domain_arg(raw))
+
+
+class TestWhoisModule(_FourModulesBase):
+    def test_parse_whois_text(self):
+        info = cz.parse_whois_text(WHOIS_TEXT)
+        fields = dict(info["fields"])
+        self.assertEqual(fields["Registrador"], "Example Registrar Inc")
+        self.assertEqual(fields["Creado"], "1995-08-14T04:00:00Z")
+        self.assertEqual(fields["Expira"], "2027-08-13T04:00:00Z")
+        self.assertEqual(info["nameservers"], ["a.iana-servers.net", "b.iana-servers.net"])
+        self.assertEqual(info["status"], ["clientDeleteProhibited"])
+
+    def test_parse_rdap(self):
+        info = cz.parse_rdap(RDAP_EXAMPLE)
+        fields = dict(info["fields"])
+        self.assertEqual(fields["Registrador"], "Example Registrar Inc")
+        self.assertEqual(fields["DNSSEC"], "firmado")
+        self.assertEqual(info["nameservers"], ["a.iana-servers.net"])
+        self.assertEqual(cz.parse_rdap(None)["fields"], [])
+
+    def test_whois_binary_used_and_reports(self):
+        proc = mock.Mock(returncode=0, stdout=WHOIS_TEXT.encode(), stderr=b"")
+        with mock.patch.object(cz, "ensure_system_tool", return_value="/usr/bin/whois"), \
+             mock.patch.object(cz.subprocess, "run", return_value=proc) as run, \
+             mock.patch.object(cz, "rdap_lookup") as rdap:
+            rep = cz.whois_lookup("https://Example.com/x", resolver=lambda d: ["198.51.100.1"])
+        self.assertIsNotNone(rep)
+        rdap.assert_not_called()
+        self.assertEqual(run.call_args[0][0], ["/usr/bin/whois", "example.com"])
+        self.assertEqual(rep["domain"], "example.com")
+        names = self.files("whois")
+        self.assertTrue(any(n.endswith(".txt") for n in names))
+        self.assertTrue(any(n.endswith(".pdf") for n in names))
+        self.assertFalse(any(n.endswith(".json") for n in names))
+        pdf = _pdf_bytes(rep["pdf"])
+        self.assertTrue(pdf.startswith(b"%PDF-1.4"))
+        self.assertIn(b"https://example.com", pdf)
+        self.assertIn(b"https://rdap.org/domain/example.com", pdf)
+        txt = Path(rep["txt"]).read_text()
+        self.assertIn("198.51.100.1", txt)
+        self.assertIn("Example Registrar Inc", txt)
+
+    def test_rdap_fallback_when_whois_missing(self):
+        cz.AUTO_INSTALL = False
+        with mock.patch.object(cz, "find_any_tool", return_value=None), \
+             mock.patch.object(cz, "_run_install") as inst:
+            rep = cz.whois_lookup("example.com", rdap_fetcher=lambda url: ("https://rdap.example.net/x", RDAP_EXAMPLE),
+                                  resolver=lambda d: [])
+        inst.assert_not_called()
+        self.assertEqual(rep["source_short"], "RDAP")
+        self.assertTrue(any(n.endswith(".json") for n in self.files("whois")))
+        self.assertIn(b"%PDF-1.4", _pdf_bytes(rep["pdf"]))
+
+    def test_rdap_fallback_when_whois_fails(self):
+        with mock.patch.object(cz, "ensure_system_tool", return_value="/usr/bin/whois"), \
+             mock.patch.object(cz, "run_whois_binary", return_value=("", "whois tardo mas de 30 s")):
+            rep = cz.whois_lookup("example.com", rdap_fetcher=lambda url: (url, RDAP_EXAMPLE), resolver=lambda d: [])
+        self.assertEqual(rep["source_short"], "RDAP")
+        self.assertTrue(any("RDAP" in n for n in rep["notes"]))
+
+    def test_rdap_url_and_errors(self):
+        seen = []
+
+        def fetcher(url):
+            seen.append(url)
+            raise OSError("sin red")
+        data, url, err = cz.rdap_lookup("example.com", fetcher)
+        self.assertIsNone(data)
+        self.assertEqual(seen, ["https://rdap.org/domain/example.com"])
+        self.assertIn("sin red", err)
+
+    def test_https_json_rejects_plain_http(self):
+        with self.assertRaises(ValueError):
+            cz._https_json("http://rdap.org/domain/example.com")
+
+    def test_invalid_domain_no_files(self):
+        with mock.patch.object(cz, "ensure_system_tool") as ens:
+            self.assertIsNone(cz.whois_lookup("example.com; rm -rf /"))
+            self.assertIsNone(cz.whois_lookup("-x"))
+        ens.assert_not_called()
+        self.assertEqual(self.files("whois"), [])
+
+    def test_auto_install_uses_system_package(self):
+        with mock.patch.object(cz, "find_any_tool", side_effect=[None, "/usr/bin/whois"]), \
+             mock.patch.object(cz, "system_install_command", return_value=["apt-get", "install", "-y", "whois"]), \
+             mock.patch.object(cz, "_run_install", return_value=0) as inst:
+            self.assertEqual(cz.ensure_system_tool("whois"), "/usr/bin/whois")
+        inst.assert_called_once()
+
+    def test_no_auto_install_does_not_install(self):
+        cz.AUTO_INSTALL = False
+        with mock.patch.object(cz, "find_any_tool", return_value=None), \
+             mock.patch.object(cz, "_run_install") as inst, \
+             mock.patch.object(cz, "pip_install") as pip:
+            self.assertIsNone(cz.ensure_system_tool("exiftool"))
+            self.assertIsNone(cz.ensure_system_tool("theharvester", cz.HARVESTER_NAMES, cz.HARVESTER_GIT))
+        inst.assert_not_called()
+        pip.assert_not_called()
+
+
+class TestExifModule(_FourModulesBase):
+    def setUp(self):
+        super().setUp()
+        self.img = Path(self._tmp.name) / "foto.jpg"
+        self.img.write_bytes(JPEG_MIN)
+
+    def test_validate_local_file(self):
+        self.assertEqual(cz.validate_local_file(str(self.img))[0], self.img)
+        self.assertEqual(cz.validate_local_file(f"'{self.img}'")[0], self.img)
+        for bad in ["", "   ", None, str(Path(self._tmp.name) / "nope.jpg"), self._tmp.name]:
+            with self.subTest(bad=bad):
+                self.assertIsNone(cz.validate_local_file(bad)[0])
+
+    def test_parse_json_and_text(self):
+        meta = cz.parse_exif_json('warning\n' + json.dumps([EXIF_META]))
+        self.assertEqual(meta["Make"], "TestMake")
+        self.assertIsNone(cz.parse_exif_json("no json"))
+        t = cz.parse_exif_text("Make                            : TestMake\nModel : TestModel\n")
+        self.assertEqual(t, {"Make": "TestMake", "Model": "TestModel"})
+
+    def test_gps_formats(self):
+        self.assertEqual(cz.extract_gps(EXIF_META)[:2], (40.5, -73.9))
+        dms = {"GPSLatitude": "40 deg 30' 0.00\" N", "GPSLongitude": "73 deg 54' 0.00\" W"}
+        lat, lon, _ = cz.extract_gps(dms)
+        self.assertAlmostEqual(lat, 40.5)
+        self.assertAlmostEqual(lon, -73.9)
+        refs = {"GPSLatitude": 40.5, "GPSLatitudeRef": "South", "GPSLongitude": 73.9, "GPSLongitudeRef": "West"}
+        self.assertEqual(cz.extract_gps(refs)[:2], (-40.5, -73.9))
+        pos = {"GPSPosition": "40.5, -73.9"}
+        self.assertEqual(cz.extract_gps(pos)[:2], (40.5, -73.9))
+        for bad in [{}, {"GPSLatitude": 40.5}, {"GPSLatitude": "nan", "GPSLongitude": 1},
+                    {"GPSLatitude": 95, "GPSLongitude": 1}, {"GPSLatitude": "inf", "GPSLongitude": 1},
+                    {"GPSLatitude": 1, "GPSLongitude": 200}]:
+            with self.subTest(bad=bad):
+                self.assertIsNone(cz.extract_gps(bad))
+        self.assertTrue(cz.osm_link(40.5, -73.9).startswith("https://www.openstreetmap.org/?mlat=40.500000"))
+
+    def test_privacy_summary(self):
+        labels = dict(cz.exif_privacy_summary(EXIF_META))
+        self.assertEqual(labels["Camara (marca)"], "TestMake")
+        self.assertEqual(labels["Autor / creador"], "Dummy Author")
+        self.assertEqual(labels["Software"], "TestSoft 1.0")
+
+    def test_exiftool_called_with_double_dash(self):
+        dash = Path(self._tmp.name) / "-dash.jpg"
+        dash.write_bytes(JPEG_MIN)
+        proc = mock.Mock(returncode=0, stdout=json.dumps([EXIF_META]).encode(), stderr=b"")
+        with mock.patch.object(cz, "ensure_system_tool", return_value="/usr/bin/exiftool"), \
+             mock.patch.object(cz.subprocess, "run", return_value=proc) as run:
+            rep = cz.exif_lookup(str(dash))
+        self.assertIsNotNone(rep)
+        cmd = run.call_args_list[0][0][0]
+        self.assertEqual(cmd[0], "/usr/bin/exiftool")
+        self.assertEqual(cmd[-2], "--")
+        self.assertTrue(cmd[-1].endswith("-dash.jpg"))
+        self.assertFalse(cmd[-1].startswith("-"))
+        pdf = _pdf_bytes(rep["pdf"])
+        self.assertTrue(pdf.startswith(b"%PDF-1.4"))
+        self.assertIn(b"openstreetmap.org", pdf)
+        self.assertTrue(any(n.endswith(".txt") for n in self.files("exif")))
+
+    def test_text_fallback(self):
+        outs = [mock.Mock(returncode=1, stdout=b"", stderr=b"bad"),
+                mock.Mock(returncode=1, stdout=b"", stderr=b"bad"),
+                mock.Mock(returncode=0, stdout=b"Make : TestMake\n", stderr=b"")]
+        with mock.patch.object(cz.subprocess, "run", side_effect=outs):
+            meta, err = cz.run_exiftool("/usr/bin/exiftool", self.img)
+        self.assertEqual(meta, {"Make": "TestMake"})
+
+    def test_missing_exiftool_no_auto_install(self):
+        cz.AUTO_INSTALL = False
+        with mock.patch.object(cz, "find_any_tool", return_value=None), \
+             mock.patch.object(cz, "_run_install") as inst:
+            out = self.capture(cz.exif_lookup, str(self.img))[1]
+        inst.assert_not_called()
+        self.assertIn("libimage-exiftool-perl", out)
+
+    def test_clean_is_non_destructive(self):
+        original = self.img.read_bytes()
+
+        def fake_mat2(cmd, **kw):
+            self.assertEqual(cmd[0], "/usr/bin/mat2")
+            self.assertNotIn("--inplace", cmd)
+            self.assertEqual(cmd[-2], "--")
+            src = Path(cmd[-1])
+            cz.mat2_cleaned_path(src).write_bytes(b"clean")
+            return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+
+        with mock.patch.object(cz, "ensure_system_tool", side_effect=lambda key, *a, **k: {
+                "exiftool": "/usr/bin/exiftool", "mat2": "/usr/bin/mat2"}[key]), \
+             mock.patch.object(cz, "run_exiftool", return_value=(dict(EXIF_META), None)), \
+             mock.patch.object(cz.subprocess, "run", side_effect=fake_mat2):
+            rep = cz.exif_lookup(str(self.img), clean=True)
+        self.assertEqual(self.img.read_bytes(), original)
+        self.assertTrue(self.img.exists())
+        self.assertEqual(Path(rep["cleaned"]).name, "foto.cleaned.jpg")
+        self.assertIn("foto.cleaned.jpg", Path(rep["txt"]).read_text())
+
+    def test_clean_does_not_overwrite_existing_cleaned(self):
+        cz.mat2_cleaned_path(self.img).write_bytes(b"previous")
+        with mock.patch.object(cz, "ensure_system_tool", return_value="/usr/bin/mat2"), \
+             mock.patch.object(cz.subprocess, "run") as run:
+            cleaned, err = cz.clean_metadata_with_mat2(self.img)
+        run.assert_not_called()
+        self.assertIsNone(cleaned)
+        self.assertEqual(cz.mat2_cleaned_path(self.img).read_bytes(), b"previous")
+
+    def test_interactive_prompt_default_no(self):
+        with mock.patch.object(cz, "ensure_system_tool", return_value="/usr/bin/exiftool"), \
+             mock.patch.object(cz, "run_exiftool", return_value=(dict(EXIF_META), None)), \
+             mock.patch.object(cz, "clean_metadata_with_mat2") as clean, \
+             mock.patch("builtins.input", return_value="") as inp:
+            rep = cz.exif_lookup(str(self.img), interactive=True)
+        self.assertIn("[s/N]", inp.call_args[0][0])
+        clean.assert_not_called()
+        self.assertIsNone(rep["cleaned"])
+
+    def test_interactive_prompt_yes(self):
+        with mock.patch.object(cz, "ensure_system_tool", return_value="/usr/bin/exiftool"), \
+             mock.patch.object(cz, "run_exiftool", return_value=(dict(EXIF_META), None)), \
+             mock.patch.object(cz, "clean_metadata_with_mat2", return_value=(Path("/tmp/foto.cleaned.jpg"), None)) as clean, \
+             mock.patch("builtins.input", return_value="s"):
+            rep = cz.exif_lookup(str(self.img), interactive=True)
+        clean.assert_called_once()
+        self.assertEqual(rep["cleaned"], "/tmp/foto.cleaned.jpg")
+
+    def test_invalid_file(self):
+        with mock.patch.object(cz, "ensure_system_tool") as ens:
+            self.assertIsNone(cz.exif_lookup(str(Path(self._tmp.name) / "missing.jpg")))
+            self.assertIsNone(cz.exif_lookup(""))
+        ens.assert_not_called()
+
+
+class TestHarvesterModule(_FourModulesBase):
+    def test_sources(self):
+        self.assertEqual(cz.normalize_harvester_sources("CRTSH, duckduckgo,crtsh"), "crtsh,duckduckgo")
+        for bad in ["", "-b", "crtsh;id", "a b", "crtsh,", "$(x)"]:
+            with self.subTest(bad=bad):
+                self.assertIsNone(cz.normalize_harvester_sources(bad))
+        self.assertNotIn("anubis", cz.HARVESTER_DEFAULT_SOURCES)
+
+    def test_parse_json_and_text(self):
+        j = cz.parse_harvester_json(HARVESTER_JSON)
+        self.assertEqual(j["emails"], ["user@example.com"])
+        self.assertEqual(j["urls"], ["https://www.example.com/login"])
+        self.assertEqual(j["asns"], ["AS64496"])
+        t = cz.parse_harvester_text(HARVESTER_TEXT)
+        self.assertEqual(t["emails"], ["user@example.com"])
+        self.assertEqual(t["hosts"], ["www.example.com:198.51.100.10", "mail.example.com"])
+        self.assertEqual(t["ips"], ["198.51.100.10"])
+        m = cz.merge_harvester_results(j, t)
+        self.assertEqual(len(m["hosts"]), 2)
+        self.assertEqual(cz.harvester_host_name("*.www.example.com:1.2.3.4"), "www.example.com")
+
+    def test_binary_casing(self):
+        def fake_find(name):
+            return "/home/user/.local/bin/theharvester" if name == "theharvester" else None
+        with mock.patch.object(cz, "find_tool", side_effect=fake_find):
+            self.assertEqual(cz.find_any_tool(*cz.HARVESTER_NAMES), "/home/user/.local/bin/theharvester")
+        with mock.patch.object(cz, "find_tool", side_effect=lambda n: "/x/theHarvester" if n == "theHarvester" else None):
+            self.assertEqual(cz.find_any_tool(*cz.HARVESTER_NAMES), "/x/theHarvester")
+
+    def _runner(self, binary, domain, sources, base, timeout=None):
+        Path(str(base) + ".json").write_text(json.dumps(HARVESTER_JSON))
+        Path(str(base) + ".xml").write_text("<x/>")
+        self.calls = (binary, domain, sources, Path(base))
+        return HARVESTER_TEXT, 0, None
+
+    def test_run_and_reports(self):
+        with mock.patch.object(cz, "ensure_system_tool", return_value="/usr/bin/theHarvester") as ens:
+            rep = cz.harvester_lookup("https://example.com", runner=self._runner)
+        self.assertEqual(ens.call_args[0][0], "theharvester")
+        self.assertEqual(self.calls[1], "example.com")
+        self.assertEqual(self.calls[2], cz.HARVESTER_DEFAULT_SOURCES)
+        self.assertNotIn(".", self.calls[3].name)
+        self.assertEqual(rep["results"]["emails"], ["user@example.com"])
+        names = self.files("harvester")
+        for ext in (".txt", ".json", ".xml", ".pdf"):
+            self.assertTrue(any(n.endswith(ext) for n in names), ext)
+        pdf = _pdf_bytes(rep["pdf"])
+        self.assertTrue(pdf.startswith(b"%PDF-1.4"))
+        self.assertIn(b"https://www.example.com", pdf)
+
+    def test_run_harvester_command_list_no_shell(self):
+        proc = mock.Mock(returncode=0, stdout=b"ok", stderr=b"")
+        base = self.results / "harvester" / "example_com_1"
+        base.parent.mkdir(parents=True)
+        with mock.patch.object(cz.subprocess, "run", return_value=proc) as run:
+            out, rc, err = cz.run_harvester("/usr/bin/theharvester", "example.com", "crtsh", base)
+        cmd = run.call_args[0][0]
+        self.assertEqual(cmd, ["/usr/bin/theharvester", "-d", "example.com", "-b", "crtsh", "-q", "-f", str(base)])
+        self.assertNotIn("shell", run.call_args[1])
+        self.assertIn("timeout", run.call_args[1])
+
+    def test_invalid_inputs(self):
+        with mock.patch.object(cz, "ensure_system_tool") as ens:
+            self.assertIsNone(cz.harvester_lookup("-d"))
+            self.assertIsNone(cz.harvester_lookup("example.com", sources="crtsh;id"))
+        ens.assert_not_called()
+
+    def test_pip_git_fallback_pinned(self):
+        self.assertIn("4.11.1", cz.HARVESTER_GIT)
+        with mock.patch.object(cz, "find_any_tool", side_effect=[None, "/v/bin/theHarvester"]), \
+             mock.patch.object(cz, "system_install_command", return_value=None), \
+             mock.patch.object(cz.shutil, "which", return_value="/usr/bin/git"), \
+             mock.patch.object(cz, "pip_install", return_value=0) as pip:
+            self.assertEqual(cz.ensure_system_tool("theharvester", cz.HARVESTER_NAMES, cz.HARVESTER_GIT),
+                             "/v/bin/theHarvester")
+        pip.assert_called_once_with(cz.HARVESTER_GIT)
+
+
+class TestIpModule(_FourModulesBase):
+    def test_parse_targets(self):
+        self.assertEqual(cz.parse_ip_target("8.8.8.8")[:3], ("8.8.8.8", None, ["8.8.8.8"]))
+        self.assertEqual(cz.parse_ip_target("2606:4700:4700::1111")[2], ["2606:4700:4700::1111"])
+        self.assertEqual(cz.parse_ip_target("[2001:db8::1]")[2], ["2001:db8::1"])
+        t = cz.parse_ip_target("https://Example.com/", resolver=lambda d: ["198.51.100.7"])
+        self.assertEqual(t[:3], ("example.com", "example.com", ["198.51.100.7"]))
+        self.assertIsNone(cz.parse_ip_target("nodns.example", resolver=lambda d: [])[0])
+        for bad in ["", "-1", "--ip", "8.8.8.8;id", "1.2.3", "999.1.1.1", "a b", "$(x)", None]:
+            with self.subTest(bad=bad):
+                self.assertIsNone(cz.parse_ip_target(bad, resolver=lambda d: ["1.1.1.1"])[0])
+
+    def test_classification(self):
+        cases = {"8.8.8.8": "publica", "127.0.0.1": "loopback (local)", "::1": "loopback (local)",
+                 "192.168.1.1": "privada", "10.0.0.5": "privada", "fd00::1": "privada",
+                 "169.254.1.1": "link-local", "fe80::1": "link-local", "224.0.0.1": "multicast",
+                 "0.0.0.0": "no especificada", "240.0.0.1": "reservada", "::ffff:192.168.0.1": "privada"}
+        for ip, kind in cases.items():
+            with self.subTest(ip=ip):
+                self.assertIn(cz.classify_ip(ip)[1], (kind, "privada") if kind == "reservada" else (kind,))
+
+    def test_private_short_circuit_no_http(self):
+        for ip in ["192.168.1.1", "127.0.0.1", "10.1.2.3", "::1", "fe80::1", "169.254.0.1"]:
+            with self.subTest(ip=ip):
+                fetcher = mock.Mock(side_effect=AssertionError("no debe consultar servicios externos"))
+                rep = cz.ip_lookup(ip, fetcher=fetcher, rdns=lambda i: None)
+                fetcher.assert_not_called()
+                self.assertNotEqual(rep["entries"][0]["kind"], "publica")
+        fetcher = mock.Mock()
+        rep = cz.ip_lookup("internal.example", fetcher=fetcher, resolver=lambda d: ["10.0.0.9"], rdns=lambda i: None)
+        fetcher.assert_not_called()
+
+    def test_public_lookup_primary(self):
+        urls = []
+
+        def fetcher(url):
+            urls.append(url)
+            return IPWHOIS_OK
+        rep = cz.ip_lookup("8.8.8.8", fetcher=fetcher, rdns=lambda i: "dns.google")
+        self.assertEqual(urls, ["https://ipwho.is/8.8.8.8"])
+        geo = rep["entries"][0]["geo"]
+        self.assertEqual(geo["city"], "San Jose")
+        self.assertEqual(geo["asn"], "AS15169")
+        self.assertEqual(rep["entries"][0]["reverse"], "dns.google")
+        txt = Path(rep["txt"]).read_text()
+        self.assertIn("dns.google", txt)
+        self.assertIn("APROXIMADA", txt)
+        self.assertIn("NO una direccion exacta", txt)
+        names = self.files("ip")
+        self.assertTrue(any(n.endswith(".json") for n in names))
+        pdf = _pdf_bytes(rep["pdf"])
+        self.assertTrue(pdf.startswith(b"%PDF-1.4"))
+        self.assertIn(b"openstreetmap.org", pdf)
+        self.assertIn(b"APROXIMADA", pdf)
+
+    def test_fallback_to_ipinfo(self):
+        urls = []
+
+        def fetcher(url):
+            urls.append(url)
+            if "ipwho.is" in url:
+                raise OSError("timeout")
+            return IPINFO_OK
+        rep = cz.ip_lookup("8.8.8.8", fetcher=fetcher, rdns=lambda i: None)
+        self.assertEqual(urls, ["https://ipwho.is/8.8.8.8", "https://ipinfo.io/8.8.8.8/json"])
+        geo = rep["entries"][0]["geo"]
+        self.assertEqual(geo["source"], "ipinfo.io")
+        self.assertEqual(geo["asn"], "AS15169")
+        self.assertEqual(geo["org"], "Google LLC")
+        self.assertAlmostEqual(geo["lat"], 38.0088)
+
+    def test_ipwhois_failure_flag_falls_back(self):
+        def fetcher(url):
+            return {"success": False, "message": "Reserved range"} if "ipwho.is" in url else IPINFO_OK
+        geo, notes = cz.geolocate_ip("8.8.8.8", fetcher)
+        self.assertEqual(geo["source"], "ipinfo.io")
+
+    def test_both_fail(self):
+        rep = cz.ip_lookup("8.8.8.8", fetcher=mock.Mock(side_effect=OSError("sin red")), rdns=lambda i: None)
+        self.assertIsNone(rep["entries"][0]["geo"])
+        self.assertIn("no disponible", Path(rep["txt"]).read_text())
+
+    def test_ipv6_url_encoding(self):
+        urls = []
+        cz.geolocate_ip("2606:4700:4700::1111", lambda u: urls.append(u) or IPWHOIS_OK)
+        self.assertEqual(urls, ["https://ipwho.is/2606:4700:4700::1111"])
+
+    def test_invalid_coords_no_map(self):
+        bad = dict(IPWHOIS_OK, latitude="nan", longitude=None)
+        rep = cz.ip_lookup("8.8.8.8", fetcher=lambda u: bad, rdns=lambda i: None)
+        self.assertNotIn("openstreetmap", Path(rep["txt"]).read_text())
+
+    def test_reverse_dns_failure(self):
+        import socket
+        with mock.patch.object(socket, "gethostbyaddr", side_effect=socket.herror("x")):
+            self.assertIsNone(cz.reverse_dns("8.8.8.8"))
+
+    def test_domain_target_report_names(self):
+        rep = cz.ip_lookup("example.com", fetcher=lambda u: IPWHOIS_OK, resolver=lambda d: ["198.51.100.7"],
+                           rdns=lambda i: None)
+        self.assertEqual(rep["domain"], "example.com")
+        self.assertTrue(Path(rep["txt"]).name.startswith("example.com_"))
+
+
+class TestFourModulesCliMenu(_FourModulesBase):
+    def test_menu_numbering(self):
+        labels = dict(cz.MENU_OPTIONS)
+        self.assertEqual(labels["14"], "WHOIS / Reconocimiento de Dominio")
+        self.assertTrue(labels["15"].startswith("ExifTool"))
+        self.assertTrue(labels["16"].startswith("theHarvester"))
+        self.assertEqual(labels["17"], "IP Geolocation / Recon")
+        self.assertEqual(labels["18"], "Salir")
+        self.assertEqual([k for k, _ in cz.MENU_OPTIONS], [str(i) for i in range(1, 19)])
+
+    def test_menu_dispatch(self):
+        with mock.patch.object(cz, "whois_lookup") as w, mock.patch.object(cz, "exif_lookup") as e, \
+             mock.patch.object(cz, "harvester_lookup") as h, mock.patch.object(cz, "ip_lookup") as i, \
+             mock.patch("builtins.input", side_effect=["14", "example.com", "15", "/tmp/foto.jpg",
+                                                        "16", "example.com", "", "17", "8.8.8.8", "18"]):
+            code, out = self.capture(cz.main, [])
+        self.assertEqual(code, 0)
+        w.assert_called_once_with("example.com")
+        e.assert_called_once_with("/tmp/foto.jpg", interactive=True)
+        h.assert_called_once_with("example.com", None)
+        i.assert_called_once_with("8.8.8.8")
+        self.assertIn("18. Salir", out)
+
+    def test_old_exit_14_is_whois_now(self):
+        with mock.patch.object(cz, "whois_lookup") as w, \
+             mock.patch("builtins.input", side_effect=["14", "example.com", "99", "18"]):
+            code, out = self.capture(cz.main, [])
+        w.assert_called_once()
+        self.assertIn("1 al 18", out)
+
+    def test_parser_flags(self):
+        p = cz.build_parser()
+        a = p.parse_args(["--whois", "example.com", "--no-open"])
+        self.assertEqual(a.whois, "example.com")
+        a = p.parse_args(["--exif", "/tmp/a.jpg", "--clean"])
+        self.assertEqual(a.exif, "/tmp/a.jpg")
+        self.assertTrue(a.clean)
+        a = p.parse_args(["--harvester", "example.com", "--harvester-sources", "crtsh"])
+        self.assertEqual(a.harvester_sources, "crtsh")
+        a = p.parse_args(["--ip", "8.8.8.8"])
+        self.assertEqual(a.ip, "8.8.8.8")
+        self.assertFalse(p.parse_args([]).clean)
+
+    def test_main_dispatch_flags(self):
+        with mock.patch.object(cz, "whois_lookup", return_value={"ok": 1}) as w:
+            self.assertEqual(cz.main(["--whois", "example.com", "--no-open"]), 0)
+        w.assert_called_once_with("example.com")
+        with mock.patch.object(cz, "exif_lookup", return_value={"ok": 1}) as e:
+            cz.main(["--exif", "/tmp/a.jpg", "--clean"])
+        e.assert_called_once_with("/tmp/a.jpg", clean=True)
+        with mock.patch.object(cz, "harvester_lookup", return_value={"ok": 1}) as h:
+            cz.main(["--harvester", "example.com", "--harvester-sources", "crtsh"])
+        h.assert_called_once_with("example.com", "crtsh")
+        with mock.patch.object(cz, "ip_lookup", return_value={"ok": 1}) as i:
+            cz.main(["--ip", "8.8.8.8"])
+        i.assert_called_once_with("8.8.8.8")
+
+    def test_clean_without_exif_is_error(self):
+        code, out = self.capture(cz.main, ["--clean"])
+        self.assertEqual(code, 2)
+
+    def test_help_lists_new_flags(self):
+        p = run_cli("--help")
+        for flag in ("--whois", "--exif", "--clean", "--harvester", "--harvester-sources", "--ip"):
+            self.assertIn(flag, p.stdout)
+
+    def test_cli_invalid_inputs_exit_1(self):
+        for args in (["--whois", "bad domain"], ["--harvester=-x"], ["--ip", "nope nope"], ["--exif", "/tmp/no-such-file-cz.jpg"]):
+            with self.subTest(args=args):
+                p = run_cli(*args, "--no-open", "--no-auto-install")
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertNotIn("Traceback", p.stderr)
+
+    def test_no_open_respected(self):
+        with mock.patch.object(cz, "open_file_default") as op, mock.patch.object(cz, "AUTO_OPEN", False):
+            cz._pdf_open_after("/tmp/x.pdf", True)
+        op.assert_not_called()

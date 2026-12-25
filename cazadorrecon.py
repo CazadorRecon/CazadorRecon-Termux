@@ -3,7 +3,8 @@
 CazadorRecon v21.0 - Kit OSINT para Termux y Linux
 Sherlock, Maigret, Holehe, WhatsApp, Telegram, TikTok, HTTrack, Info de Telefono, PhoneInfoga,
 User Scanner, Ignorant, Pivote Correo -> Usuario,
-Imagen de Perfil + Busqueda Inversa
+Imagen de Perfil + Busqueda Inversa,
+WHOIS, ExifTool, theHarvester, IP Geolocation
 """
 
 import argparse
@@ -25,6 +26,7 @@ RESULT_FOLDERS = [
     "sherlock", "maigret", "holehe", "whatsapp", "telegram",
     "tiktok", "websites", "phone", "phoneinfoga",
     "user_scanner", "ignorant", "pivot", "images",
+    "whois", "exif", "harvester", "ip",
 ]
 
 # Binarios descargados por CazadorRecon (p. ej. PhoneInfoga).
@@ -1502,7 +1504,11 @@ MENU_OPTIONS = [
     ("11", "Ignorant (Telefono en IG/Snap/Amazon)"),
     ("12", "Pivote Correo -> Usuario (+ Gravatar)"),
     ("13", "Imagen de Perfil + Busqueda Inversa"),
-    ("14", "Salir"),
+    ("14", "WHOIS / Reconocimiento de Dominio"),
+    ("15", "ExifTool (Metadatos de Archivos / Fotos)"),
+    ("16", "theHarvester (OSINT de Dominio)"),
+    ("17", "IP Geolocation / Recon"),
+    ("18", "Salir"),
 ]
 
 
@@ -1517,7 +1523,7 @@ def text_menu():
     print(f"\nCazadorRecon v{VERSION} | Kit OSINT\n")
     while True:
         print_menu()
-        choice = input("\nOpcion (1-14): ").strip()
+        choice = input("\nOpcion (1-18): ").strip()
 
         if choice == "1":
             username_search("sherlock", input("Username: "))
@@ -1546,10 +1552,19 @@ def text_menu():
         elif choice == "13":
             image_recon_menu()
         elif choice == "14":
+            whois_lookup(input("Dominio (ej. example.com): "))
+        elif choice == "15":
+            exif_lookup(input("Ruta del archivo o foto: "), interactive=True)
+        elif choice == "16":
+            harvester_lookup(input("Dominio (ej. example.com): "),
+                             input(f"Fuentes [Enter = {HARVESTER_DEFAULT_SOURCES}]: ").strip() or None)
+        elif choice == "17":
+            ip_lookup(input("IP o dominio (ej. 8.8.8.8 o example.com): "))
+        elif choice == "18":
             print("Finalizado.")
             return 0
         else:
-            print("[!] Opcion no valida. Elige un numero del 1 al 14.")
+            print("[!] Opcion no valida. Elige un numero del 1 al 18.")
         print()
 
 
@@ -4209,6 +4224,1367 @@ def image_recon_menu():
     return image_recon(value, source_type=kind)
 
 # ---------------------------------------------------------------------------
+# Utilidades comunes: WHOIS, ExifTool, theHarvester e IP (solo biblioteca estandar)
+# ---------------------------------------------------------------------------
+
+RESULT_FOLDERS += ["whois", "exif", "harvester", "ip"]
+
+# Paquetes del sistema: nombre -> {termux: pkg, apt: paquete Debian/Kali, brew: formula}
+SYSTEM_TOOL_PACKAGES = {
+    "whois": {"termux": "whois", "apt": "whois", "brew": "whois"},
+    "exiftool": {"termux": "exiftool", "apt": "libimage-exiftool-perl", "brew": "exiftool"},
+    "mat2": {"termux": "mat2", "apt": "mat2", "brew": "mat2"},
+    "theharvester": {"termux": "theharvester", "apt": "theharvester", "brew": "theharvester"},
+}
+TOOLS["whois"] = "Termux: pkg install whois | Debian/Kali: sudo apt install whois"
+TOOLS["exiftool"] = "Termux: pkg install exiftool | Debian/Kali: sudo apt install libimage-exiftool-perl"
+TOOLS["mat2"] = "Termux: pkg install mat2 | Debian/Kali: sudo apt install mat2"
+# theHarvester no esta en PyPI con versiones reales (solo un 0.0.1 vacio) y su rama main
+# exige Python >= 3.14; la etiqueta 4.11.1 funciona con Python >= 3.12.
+HARVESTER_GIT = "git+https://github.com/laramies/theHarvester.git@4.11.1"
+TOOLS["theharvester"] = ("Kali: sudo apt install theharvester | otros: "
+                         f"{Path(sys.executable).name} -m pip install '{HARVESTER_GIT}'")
+
+
+def system_install_command(package_map):
+    """Comando para instalar un paquete del sistema segun el gestor disponible, o None."""
+    if is_termux() and shutil.which("pkg"):
+        return ["pkg", "install", "-y", package_map["termux"]]
+    if sys.platform == "darwin" and shutil.which("brew"):
+        return ["brew", "install", package_map["brew"]]
+    apt = shutil.which("apt-get")
+    if apt:
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            return [apt, "install", "-y", package_map["apt"]]
+        sudo = shutil.which("sudo")
+        if sudo:
+            return [sudo, "-n", apt, "install", "-y", package_map["apt"]]
+        return None
+    if shutil.which("pkg"):
+        return ["pkg", "install", "-y", package_map["termux"]]
+    if shutil.which("brew"):
+        return ["brew", "install", package_map["brew"]]
+    return None
+
+
+def find_any_tool(*names):
+    """Primera ruta encontrada entre varios nombres de ejecutable (p. ej. theHarvester / theharvester)."""
+    for name in names:
+        found = find_tool(name)
+        if found:
+            return found
+    return None
+
+
+def ensure_system_tool(key, names=None, allow_pip_git=None):
+    """
+    Busca una herramienta del sistema (whois, exiftool, mat2, theharvester). Si falta y la
+    instalacion automatica esta activada, intenta instalarla con pkg/apt/brew y, si se indica
+    allow_pip_git, con pip desde git. Devuelve la ruta o None.
+    """
+    names = list(names or [key])
+    found = find_any_tool(*names)
+    if found:
+        return found
+    manual = TOOLS.get(key)
+    label = names[0]
+    if not AUTO_INSTALL or key in _INSTALL_FAILED:
+        print(f"[!] '{label}' no esta instalado o no esta en el PATH.")
+        print(f"[i] Instalalo con: {manual}")
+        if not AUTO_INSTALL:
+            print("[i] La instalacion automatica esta desactivada (--no-auto-install).")
+        return None
+    print(f"[*] Instalando dependencias para '{label}'...", flush=True)
+    cmd = system_install_command(SYSTEM_TOOL_PACKAGES[key]) if key in SYSTEM_TOOL_PACKAGES else None
+    if cmd is not None:
+        _run_install(cmd)
+        found = find_any_tool(*names)
+        if found:
+            print(f"[OK] '{label}' instalado correctamente.")
+            return found
+    if allow_pip_git:
+        if shutil.which("git") is None:
+            print("[!] Se necesita 'git' para instalar desde GitHub.")
+        else:
+            pip_install(allow_pip_git)
+            found = find_any_tool(*names)
+            if found:
+                print(f"[OK] '{label}' instalado correctamente.")
+                return found
+    return _install_failed(key, manual)
+
+
+# '?' y '=' se permiten porque aparecen en query strings de URL (se descartan al normalizar).
+_DOMAIN_INPUT_BAD = re.compile(r"[\s;&|$`()<>\\\"'*\[\]{}!,@\\\\]")
+
+
+def normalize_domain_arg(value):
+    """
+    Normaliza un dominio escrito por el usuario: quita esquema http(s), ruta, query,
+    fragmento, puerto y punto final; convierte IDN a punycode y pasa a minusculas.
+    Devuelve el dominio ASCII o None si no es valido (vacio, empieza por '-', espacios,
+    caracteres de shell, credenciales, IPs, una sola etiqueta, etiquetas invalidas).
+    """
+    import ipaddress
+    import urllib.parse
+
+    raw = str(value or "").strip()
+    if not raw or raw.startswith("-"):
+        return None
+    if _DOMAIN_INPUT_BAD.search(raw) or any(ord(c) < 32 or ord(c) == 127 for c in raw):
+        return None
+    if "://" in raw:
+        try:
+            parts = urllib.parse.urlsplit(raw)
+            if parts.scheme.lower() not in ("http", "https") or parts.username is not None:
+                return None
+            host = parts.hostname or ""
+            parts.port  # valida el puerto
+        except ValueError:
+            return None
+    else:
+        host = raw.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+        if ":" in host:
+            host, port = host.rsplit(":", 1)
+            if not port.isdigit():
+                return None
+    host = host.strip().rstrip(".")
+    if not host or host.startswith("-") or host.startswith("."):
+        return None
+    try:
+        ipaddress.ip_address(host)
+        return None  # una IP no es un dominio
+    except ValueError:
+        pass
+    try:
+        ascii_host = host.encode("idna").decode("ascii").lower()
+    except (UnicodeError, ValueError):
+        return None
+    if len(ascii_host) > 253 or not _DOMAIN_RE.match(ascii_host):
+        return None
+    return ascii_host
+
+
+def resolve_host_ips(host, limit=16):
+    """IPs (A/AAAA) de un host con socket.getaddrinfo. Devuelve lista ordenada (vacia si falla)."""
+    import socket
+
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, OSError, UnicodeError, ValueError):
+        return []
+    ips = []
+    for info in infos:
+        addr = str(info[4][0]).split("%", 1)[0]
+        if addr not in ips:
+            ips.append(addr)
+    return sorted(ips)[:limit]
+
+
+def reverse_dns(ip):
+    """Nombre PTR de una IP con socket.gethostbyaddr, o None."""
+    import socket
+
+    try:
+        name = socket.gethostbyaddr(ip)[0]
+    except (socket.herror, socket.gaierror, OSError, UnicodeError):
+        return None
+    name = _clean_text(name, 253)
+    return name or None
+
+
+def _https_json(url, timeout=12, max_bytes=2 * 1024 * 1024, accept="application/json"):
+    """
+    GET HTTPS con urllib, solo redirecciones https, tiempo y tamano limitados.
+    Devuelve (url_final, dict). Lanza excepciones de red/JSON al llamador.
+    """
+    import json
+    import urllib.parse
+    import urllib.request
+
+    class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            target = urllib.parse.urljoin(req.full_url, newurl)
+            if urllib.parse.urlsplit(target).scheme.lower() != "https":
+                raise ValueError("redireccion no HTTPS bloqueada")
+            return super().redirect_request(req, fp, code, msg, headers, target)
+
+    if urllib.parse.urlsplit(url).scheme.lower() != "https":
+        raise ValueError("solo se permiten URL https")
+    req = urllib.request.Request(url, headers={"User-Agent": HTTP_USER_AGENT, "Accept": accept})
+    opener = urllib.request.build_opener(_HttpsOnlyRedirect())
+    with opener.open(req, timeout=timeout) as resp:
+        data = resp.read(max_bytes + 1)
+        final = resp.geturl() or url
+    if len(data) > max_bytes:
+        raise ValueError("respuesta demasiado grande")
+    return final, json.loads(data.decode("utf-8", errors="replace"))
+
+
+def _kv_lines(pairs):
+    return [f"  {k}: {v}" for k, v in pairs if v not in (None, "", [])]
+
+
+def _save_json(subfolder, filename, data):
+    import json
+
+    return save_text(subfolder, filename, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+def _write_pdf_safely(pdf_path, writer, *args, label="reporte"):
+    """Escribe un PDF; si falla, avisa y conserva los demas archivos. Devuelve la ruta o None."""
+    try:
+        writer(pdf_path, *args)
+    except Exception as e:
+        print(f"[!] No se pudo generar el PDF del {label}: {e}. Los demas archivos se conservan.")
+        return None
+    print(f"[+] PDF guardado en: {pdf_path}")
+    return pdf_path
+
+
+# ---------------------------------------------------------------------------
+# WHOIS / Reconocimiento de Dominio (opcion 14, --whois)
+# ---------------------------------------------------------------------------
+
+WHOIS_TIMEOUT = 30
+RDAP_TIMEOUT = 15
+RDAP_MAX_BYTES = 2 * 1024 * 1024
+
+_WHOIS_FIELDS = (
+    ("Registrador", re.compile(r"^\s*(?:Registrar|Sponsoring Registrar|registrar)\s*:\s*(.+)$", re.I)),
+    ("Creado", re.compile(r"^\s*(?:Creation Date|Created(?: On)?|Registered on|created)\s*:\s*(.+)$", re.I)),
+    ("Expira", re.compile(r"^\s*(?:Registry Expiry Date|Expir\w* Date|Expiration Date|Expiry date|paid-till)\s*:\s*(.+)$", re.I)),
+    ("Actualizado", re.compile(r"^\s*(?:Updated Date|Last Updated(?: On)?|changed)\s*:\s*(.+)$", re.I)),
+    ("Organizacion", re.compile(r"^\s*(?:Registrant Organi[sz]ation|org)\s*:\s*(.+)$", re.I)),
+    ("Pais", re.compile(r"^\s*(?:Registrant Country|country)\s*:\s*(.+)$", re.I)),
+)
+_WHOIS_NS = re.compile(r"^\s*(?:Name Server|nserver)\s*:\s*(\S+)", re.I)
+_WHOIS_STATUS = re.compile(r"^\s*(?:Domain Status|status)\s*:\s*(\S+)", re.I)
+
+
+def parse_whois_text(text):
+    """Extrae campos basicos de una salida WHOIS (texto). Devuelve dict."""
+    info = {"fields": [], "nameservers": [], "status": []}
+    seen = set()
+    for line in strip_ansi(text or "").splitlines():
+        if line.lstrip().startswith(("%", "#")):
+            continue
+        for label, rx in _WHOIS_FIELDS:
+            if label in seen:
+                continue
+            m = rx.match(line)
+            if m:
+                val = _clean_text(m.group(1), 200)
+                if val:
+                    info["fields"].append((label, val))
+                    seen.add(label)
+                break
+        m = _WHOIS_NS.match(line)
+        if m:
+            ns = m.group(1).rstrip(".").lower()
+            if ns and ns not in info["nameservers"]:
+                info["nameservers"].append(ns)
+        m = _WHOIS_STATUS.match(line)
+        if m:
+            st = m.group(1)
+            if st not in info["status"]:
+                info["status"].append(st)
+    return info
+
+
+def _vcard_value(entity, names=("fn", "org")):
+    vcard = entity.get("vcardArray") if isinstance(entity, dict) else None
+    if not (isinstance(vcard, list) and len(vcard) > 1 and isinstance(vcard[1], list)):
+        return ""
+    for want in names:
+        for item in vcard[1]:
+            if isinstance(item, list) and len(item) >= 4 and item[0] == want:
+                val = item[3]
+                if isinstance(val, list):
+                    val = " ".join(str(v) for v in val if v)
+                val = _clean_text(str(val), 200)
+                if val:
+                    return val
+    return ""
+
+
+def parse_rdap(data):
+    """Extrae campos basicos de una respuesta RDAP de dominio. Devuelve dict."""
+    info = {"fields": [], "nameservers": [], "status": []}
+    if not isinstance(data, dict):
+        return info
+    name = data.get("ldhName") or data.get("unicodeName")
+    if name:
+        info["fields"].append(("Dominio", _clean_text(str(name), 253).lower()))
+    for ent in data.get("entities") or []:
+        if isinstance(ent, dict) and "registrar" in (ent.get("roles") or []):
+            reg = _vcard_value(ent)
+            if reg:
+                info["fields"].append(("Registrador", reg))
+            break
+    labels = {"registration": "Creado", "expiration": "Expira", "last changed": "Actualizado",
+              "last update of rdap database": "Base RDAP actualizada"}
+    for ev in data.get("events") or []:
+        if isinstance(ev, dict):
+            label = labels.get(str(ev.get("eventAction", "")).lower())
+            if label and ev.get("eventDate"):
+                info["fields"].append((label, _clean_text(str(ev["eventDate"]), 60)))
+    for ent in data.get("entities") or []:
+        if isinstance(ent, dict) and "registrant" in (ent.get("roles") or []):
+            org = _vcard_value(ent, ("org", "fn"))
+            if org:
+                info["fields"].append(("Organizacion", org))
+            break
+    for ns in data.get("nameservers") or []:
+        if isinstance(ns, dict) and ns.get("ldhName"):
+            n = str(ns["ldhName"]).rstrip(".").lower()
+            if n not in info["nameservers"]:
+                info["nameservers"].append(n)
+    for st in data.get("status") or []:
+        info["status"].append(_clean_text(str(st), 80))
+    dnssec = data.get("secureDNS")
+    if isinstance(dnssec, dict) and "delegationSigned" in dnssec:
+        info["fields"].append(("DNSSEC", "firmado" if dnssec.get("delegationSigned") else "no firmado"))
+    return info
+
+
+def run_whois_binary(binary, domain, timeout=WHOIS_TIMEOUT):
+    """Ejecuta 'whois <dominio>' sin shell. Devuelve (texto, error)."""
+    try:
+        p = subprocess.run([binary, domain],
+                           check=False, capture_output=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return "", f"whois tardo mas de {timeout} s"
+    except OSError as e:
+        return "", f"no se pudo ejecutar whois: {e}"
+    text = (p.stdout or b"").decode("utf-8", "replace") + (p.stderr or b"").decode("utf-8", "replace")
+    text = strip_ansi(text)
+    if not text.strip():
+        return "", f"whois no devolvio datos (codigo {p.returncode})"
+    return text, None
+
+
+def rdap_lookup(domain, fetcher=None):
+    """Consulta RDAP por HTTPS (rdap.org redirige al registro). Devuelve (datos, url_final, error)."""
+    url = f"https://rdap.org/domain/{domain}"
+    try:
+        if fetcher is not None:
+            final, data = fetcher(url)
+        else:
+            final, data = _https_json(url, timeout=RDAP_TIMEOUT, max_bytes=RDAP_MAX_BYTES,
+                                      accept="application/rdap+json, application/json")
+    except Exception as e:
+        return None, url, _clean_text(str(e) or e.__class__.__name__, 160)
+    if not isinstance(data, dict):
+        return None, final, "respuesta RDAP no valida"
+    return data, final, None
+
+
+def _whois_report_text(rep):
+    lines = [f"WHOIS / Reconocimiento de Dominio - CazadorRecon v{VERSION}",
+             f"Fecha: {rep['generated_at']}", f"Dominio: {rep['domain']}", ""]
+    lines.append("IPs resueltas (DNS):")
+    lines += [f"  {ip}" for ip in rep["ips"]] or ["  (no resuelve)"]
+    lines.append("")
+    lines.append(f"Fuente: {rep['source']}")
+    if rep["summary"]["fields"]:
+        lines.append("Resumen:")
+        lines += _kv_lines(rep["summary"]["fields"])
+    if rep["summary"]["nameservers"]:
+        lines.append("Servidores de nombres:")
+        lines += [f"  {n}" for n in rep["summary"]["nameservers"]]
+    if rep["summary"]["status"]:
+        lines.append("Estado:")
+        lines += [f"  {s}" for s in rep["summary"]["status"]]
+    for note in rep["notes"]:
+        lines.append(f"Nota: {note}")
+    if rep.get("whois_text"):
+        lines += ["", "Salida WHOIS completa:", rep["whois_text"].rstrip()]
+    lines += ["", "Enlaces:", f"  Sitio: https://{rep['domain']}",
+              f"  RDAP: https://rdap.org/domain/{rep['domain']}"]
+    return "\n".join(lines) + "\n"
+
+
+def write_whois_pdf(path, rep):
+    """PDF 1.4 (sin dependencias) del reconocimiento WHOIS/RDAP de un dominio."""
+    path = Path(path)
+    dark = (0.10, 0.14, 0.20)
+    green = (0.05, 0.45, 0.18)
+    gray = (0.40, 0.40, 0.40)
+    doc = _PdfDoc()
+    s = rep["summary"]
+    counts = [(f"IPs: {len(rep['ips'])}", dark), (f"Servidores NS: {len(s['nameservers'])}", dark),
+              (f"Fuente: {rep['source_short']}", green)]
+    y, header_next = _report_pdf_header(doc, f"CazadorRecon v{VERSION} - WHOIS de Dominio", rep["domain"],
+                                        [f"Fecha: {rep['generated_at']}", f"Fuente: {rep['source']}"], counts, None)
+    lay = _ReportLayout(doc, header_next)
+    y = lay.section(y, "Dominio", dark)
+    y = lay.link_line(y, "Sitio:", f"https://{rep['domain']}", size=9)
+    y = lay.link_line(y, "RDAP:", f"https://rdap.org/domain/{rep['domain']}", size=9)
+    y -= 6
+    y = lay.section(y, "IPs resueltas (DNS)", dark)
+    for ip in rep["ips"] or ["(no resuelve)"]:
+        y = lay.paragraph(y, ip, size=9, color=(0, 0, 0))
+    y -= 6
+    if s["fields"] or s["nameservers"] or s["status"]:
+        y = lay.section(y, "Resumen", dark)
+        for k, v in s["fields"]:
+            y = lay.paragraph(y, f"{k}: {v}", size=9, color=(0, 0, 0))
+        if s["nameservers"]:
+            y = lay.paragraph(y, "Servidores de nombres: " + ", ".join(s["nameservers"]), size=9, color=(0, 0, 0))
+        if s["status"]:
+            y = lay.paragraph(y, "Estado: " + ", ".join(s["status"]), size=9, color=(0, 0, 0))
+        y -= 6
+    if rep.get("whois_text"):
+        y = lay.section(y, "Salida WHOIS completa", dark)
+        for line in rep["whois_text"].splitlines():
+            if line.strip():
+                y = lay.paragraph(y, line.strip(), size=7, color=(0.15, 0.15, 0.15))
+        y -= 6
+    if rep["notes"]:
+        y = lay.section(y, "Notas", gray)
+        for n in rep["notes"]:
+            y = lay.paragraph(y, f"- {n}", size=8)
+    _report_pdf_footer(doc)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(doc.build(title=f"CazadorRecon v{VERSION} - WHOIS - {rep['domain']}"))
+    return path
+
+
+def whois_lookup(domain, open_pdf=True, rdap_fetcher=None, resolver=None):
+    """
+    WHOIS de un dominio con el binario 'whois' y respaldo RDAP por HTTPS (stdlib) si whois
+    falta o falla (p. ej. puerto 43 bloqueado). Incluye resolucion DNS. Guarda .txt, .json
+    (si se uso RDAP) y PDF en results/whois/. Devuelve el dict del reporte o None.
+    """
+    dom = normalize_domain_arg(domain)
+    if not dom:
+        print(f"[!] Dominio no valido: '{_clean_text(str(domain or ''), 80)}'. Ejemplo: example.com")
+        return None
+    print(f"\n[+] WHOIS / Reconocimiento de dominio: {dom}", flush=True)
+    notes = []
+    ips = (resolver or resolve_host_ips)(dom)
+    print("[+] IPs resueltas (DNS): " + (", ".join(ips) if ips else "(no resuelve)"))
+
+    whois_text = ""
+    rdap_data = None
+    rdap_final = ""
+    binary = ensure_system_tool("whois")
+    source = ""
+    if binary:
+        print("[*] Consultando whois...", flush=True)
+        whois_text, err = run_whois_binary(binary, dom)
+        if err:
+            notes.append(f"whois: {err}; se usa RDAP por HTTPS.")
+            print(f"[!] whois: {err}. Se usa RDAP por HTTPS.")
+            whois_text = ""
+        else:
+            source = "whois (puerto 43)"
+    else:
+        notes.append("El binario 'whois' no esta disponible; se usa RDAP por HTTPS.")
+        print("[i] Se usa el respaldo RDAP por HTTPS (no necesita el binario whois ni el puerto 43).")
+
+    summary = parse_whois_text(whois_text) if whois_text else {"fields": [], "nameservers": [], "status": []}
+    if not whois_text:
+        print("[*] Consultando RDAP...", flush=True)
+        rdap_data, rdap_final, err = rdap_lookup(dom, rdap_fetcher)
+        if err:
+            notes.append(f"RDAP: {err}")
+            print(f"[!] RDAP: {err}")
+            rdap_data = None
+        else:
+            source = f"RDAP HTTPS ({rdap_final})"
+            summary = parse_rdap(rdap_data)
+    if not source:
+        source = "sin datos WHOIS/RDAP"
+
+    for k, v in summary["fields"]:
+        print(f"    {k}: {v}")
+    if summary["nameservers"]:
+        print("    Servidores de nombres: " + ", ".join(summary["nameservers"]))
+    if summary["status"]:
+        print("    Estado: " + ", ".join(summary["status"]))
+
+    rep = {
+        "domain": dom, "ips": ips, "source": source,
+        "source_short": "RDAP" if rdap_data is not None else ("whois" if whois_text else "ninguna"),
+        "summary": summary, "notes": notes, "whois_text": whois_text,
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    base = f"{sanitize_filename(dom, 'dominio')}_{timestamp()}"
+    txt_path = save_text("whois", f"{base}.txt", _whois_report_text(rep))
+    print(f"[+] Reporte guardado en: {txt_path}")
+    if rdap_data is not None:
+        json_path = _save_json("whois", f"{base}.json", rdap_data)
+        print(f"[+] RDAP JSON guardado en: {json_path}")
+    pdf_path = _write_pdf_safely(txt_path.with_suffix(".pdf"), write_whois_pdf, rep, label="WHOIS")
+    if pdf_path:
+        _pdf_open_after(pdf_path, open_pdf)
+    rep["txt"] = str(txt_path)
+    rep["pdf"] = str(pdf_path) if pdf_path else None
+    return rep if (whois_text or rdap_data is not None or ips) else None
+
+
+# ---------------------------------------------------------------------------
+# ExifTool - Metadatos de Archivos / Fotos (opcion 15, --exif, --clean)
+# ---------------------------------------------------------------------------
+
+EXIF_TIMEOUT = 60
+MAT2_TIMEOUT = 120
+
+# Campos sensibles para la privacidad: (etiqueta, claves exiftool en orden de preferencia)
+EXIF_PRIVACY_FIELDS = (
+    ("Camara (marca)", ("Make",)),
+    ("Camara (modelo)", ("Model", "CameraModelName")),
+    ("Lente", ("LensModel", "LensID")),
+    ("Numero de serie", ("SerialNumber", "InternalSerialNumber", "LensSerialNumber")),
+    ("Software", ("Software", "CreatorTool", "HistorySoftwareAgent")),
+    ("Autor / creador", ("Artist", "Creator", "Author", "By-line", "XPAuthor")),
+    ("Propietario", ("OwnerName", "CameraOwnerName", "Copyright")),
+    ("Fecha de creacion", ("DateTimeOriginal", "CreateDate", "CreationDate", "MediaCreateDate")),
+    ("Fecha de modificacion", ("ModifyDate", "FileModifyDate")),
+    ("Titulo / descripcion", ("Title", "ImageDescription", "Description", "Caption-Abstract")),
+    ("Comentario", ("Comment", "UserComment", "XPComment")),
+    ("Dimensiones", ("ImageSize",)),
+    ("Tipo MIME", ("MIMEType",)),
+    ("Tipo de archivo", ("FileType",)),
+    ("Tamano", ("FileSize",)),
+)
+
+
+def validate_local_file(path):
+    """Valida una ruta local: debe existir y ser un archivo regular. Devuelve (Path, None) o (None, motivo)."""
+    raw = str(path or "").strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        raw = raw[1:-1].strip()
+    if not raw:
+        return None, "No se indico ningun archivo."
+    if any(ord(c) < 32 for c in raw):
+        return None, "La ruta contiene caracteres de control."
+    try:
+        p = Path(raw).expanduser()
+        if not p.exists():
+            return None, f"El archivo no existe: {raw}"
+        if p.is_dir():
+            return None, f"La ruta es un directorio, no un archivo: {raw}"
+        if not p.is_file():
+            return None, f"La ruta no es un archivo regular: {raw}"
+    except (OSError, ValueError, RuntimeError) as e:
+        return None, f"Ruta no valida: {_clean_text(str(e), 120)}"
+    return p, None
+
+
+def parse_exif_json(text):
+    """Lee la salida de 'exiftool -j'. Devuelve dict de metadatos o None."""
+    import json
+
+    text = (text or "").strip()
+    start = text.find("[")
+    if start < 0:
+        return None
+    try:
+        data = json.loads(text[start:])
+    except ValueError:
+        return None
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        return data[0]
+    return None
+
+
+def parse_exif_text(text):
+    """Lee la salida de texto de exiftool ('Etiqueta   : valor'). Devuelve dict."""
+    meta = {}
+    for line in (text or "").splitlines():
+        if ":" not in line:
+            continue
+        key, val = line.split(":", 1)
+        key = key.strip()
+        if key and val.strip():
+            meta[key] = val.strip()
+    return meta or None
+
+
+def _meta_get(meta, keys):
+    lowered = {str(k).lower().replace(" ", ""): v for k, v in meta.items()}
+    for k in keys:
+        v = meta.get(k, lowered.get(k.lower()))
+        if v not in (None, "", [], {}):
+            if isinstance(v, (list, tuple)):
+                v = ", ".join(str(x) for x in v)
+            elif isinstance(v, dict):
+                continue
+            return _clean_text(str(v), 300)
+    return None
+
+
+def _coord_decimal(value, ref=None):
+    """Convierte una coordenada GPS (numero o texto DMS) a grados decimales, o None."""
+    import math
+
+    if value is None or isinstance(value, bool):
+        return None
+    num = None
+    if isinstance(value, (int, float)):
+        num = float(value)
+    else:
+        s = str(value).strip()
+        try:
+            num = float(s)
+        except ValueError:
+            nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", s)]
+            if not nums:
+                return None
+            num = nums[0] + (nums[1] / 60 if len(nums) > 1 else 0) + (nums[2] / 3600 if len(nums) > 2 else 0)
+            hemi = re.search(r"[NSEW]\b", s.upper())
+            if hemi and hemi.group(0) in "SW":
+                num = -abs(num)
+    if ref and str(ref).strip().upper()[:1] in ("S", "W"):
+        num = -abs(num)
+    if not math.isfinite(num):
+        return None
+    return num
+
+
+def extract_gps(meta):
+    """Devuelve (lat, lon, altitud_texto) si hay coordenadas GPS validas y finitas; si no, None."""
+    lat = _coord_decimal(meta.get("GPSLatitude"), meta.get("GPSLatitudeRef"))
+    lon = _coord_decimal(meta.get("GPSLongitude"), meta.get("GPSLongitudeRef"))
+    if lat is None or lon is None:
+        pos = meta.get("GPSPosition")
+        if isinstance(pos, str) and "," in pos:
+            a, b = pos.split(",", 1)
+            lat, lon = _coord_decimal(a), _coord_decimal(b)
+    if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    alt = meta.get("GPSAltitude")
+    alt_txt = _clean_text(str(alt), 60) if alt not in (None, "") else None
+    if alt_txt and str(meta.get("GPSAltitudeRef", "")).strip().lower().startswith(("1", "below")):
+        alt_txt += " (bajo el nivel del mar)"
+    return lat, lon, alt_txt
+
+
+def osm_link(lat, lon):
+    return f"https://www.openstreetmap.org/?mlat={lat:.6f}&mlon={lon:.6f}#map=16/{lat:.6f}/{lon:.6f}"
+
+
+def exif_privacy_summary(meta):
+    """Lista de (etiqueta, valor) con los campos sensibles presentes."""
+    out = []
+    for label, keys in EXIF_PRIVACY_FIELDS:
+        v = _meta_get(meta, keys)
+        if v:
+            out.append((label, v))
+    return out
+
+
+def run_exiftool(binary, path):
+    """Ejecuta exiftool -j (o texto) sobre el archivo, con '--' antes de la ruta. Devuelve (meta, error)."""
+    target = str(Path(path).resolve())
+    for args in (["-j", "-n", "--", target], ["-j", "--", target], ["--", target]):
+        try:
+            p = subprocess.run([binary, *args], check=False, capture_output=True, timeout=EXIF_TIMEOUT,
+                               stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return None, f"exiftool tardo mas de {EXIF_TIMEOUT} s"
+        except OSError as e:
+            return None, f"no se pudo ejecutar exiftool: {e}"
+        out = (p.stdout or b"").decode("utf-8", "replace")
+        meta = parse_exif_json(out) if "-j" in args else parse_exif_text(out)
+        if meta:
+            return meta, None
+    err = (p.stderr or b"").decode("utf-8", "replace").strip()
+    return None, _clean_text(err, 200) or f"exiftool no devolvio metadatos (codigo {p.returncode})"
+
+
+def mat2_cleaned_path(path):
+    """Ruta que mat2 usa por defecto para la copia limpia: <nombre>.cleaned<ext>."""
+    path = Path(path)
+    return path.with_name(f"{path.stem}.cleaned{path.suffix}")
+
+
+def clean_metadata_with_mat2(path):
+    """
+    Crea una copia sin metadatos con mat2 SIN tocar el original (nunca --inplace).
+    Devuelve (ruta_limpia, None) o (None, motivo).
+    """
+    path = Path(path).resolve()
+    binary = ensure_system_tool("mat2")
+    if not binary:
+        return None, "mat2 no esta disponible; el original no se modifico."
+    expected = mat2_cleaned_path(path)
+    if expected.exists():
+        return None, f"Ya existe {expected}; no se sobrescribe. Muevelo o renombralo y vuelve a intentar."
+    before = path.stat()
+    folder = path.parent
+    existing = set(folder.iterdir())
+    try:
+        p = subprocess.run([binary, "--", str(path)], check=False, capture_output=True,
+                           timeout=MAT2_TIMEOUT, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return None, f"mat2 tardo mas de {MAT2_TIMEOUT} s"
+    except OSError as e:
+        return None, f"no se pudo ejecutar mat2: {e}"
+    after = path.stat() if path.exists() else None
+    if after is None or (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+        print("[!] Aviso: el archivo original cambio o desaparecio durante la limpieza.")
+    cleaned = expected if expected.exists() else None
+    if cleaned is None:
+        new = [f for f in folder.iterdir() if f not in existing and ".cleaned" in f.name]
+        cleaned = new[0] if new else None
+    if cleaned is None:
+        msg = ((p.stderr or b"") + (p.stdout or b"")).decode("utf-8", "replace").strip()
+        return None, _clean_text(msg, 240) or f"mat2 no genero la copia limpia (codigo {p.returncode})"
+    return cleaned, None
+
+
+def _exif_report_text(rep):
+    lines = [f"ExifTool - Metadatos de Archivos / Fotos - CazadorRecon v{VERSION}",
+             f"Fecha: {rep['generated_at']}", f"Archivo: {rep['path']}", "",
+             "Metadatos sensibles para la privacidad:"]
+    lines += _kv_lines(rep["privacy"]) or ["  (no se encontraron campos sensibles conocidos)"]
+    if rep["gps"]:
+        lat, lon, alt = rep["gps"]
+        lines.append(f"  GPS: {lat:.6f}, {lon:.6f}" + (f", altitud {alt}" if alt else ""))
+        lines.append(f"  Mapa: {rep['map_url']}")
+    else:
+        lines.append("  GPS: sin coordenadas")
+    if rep.get("cleaned"):
+        lines += ["", f"Copia sin metadatos (mat2): {rep['cleaned']}", "El archivo original no se modifico."]
+    lines += ["", f"Todos los metadatos ({len(rep['meta'])}):"]
+    for k in sorted(rep["meta"], key=str):
+        v = rep["meta"][k]
+        if isinstance(v, (dict, list)):
+            import json
+            v = json.dumps(v, ensure_ascii=False)
+        lines.append(f"  {k}: {_clean_text(str(v), 300)}")
+    return "\n".join(lines) + "\n"
+
+
+def write_exif_pdf(path, rep):
+    """PDF 1.4 (sin dependencias) con los metadatos y el enlace al mapa si hay GPS."""
+    path = Path(path)
+    dark = (0.10, 0.14, 0.20)
+    red = (0.70, 0.15, 0.10)
+    green = (0.05, 0.45, 0.18)
+    gray = (0.40, 0.40, 0.40)
+    doc = _PdfDoc()
+    counts = [(f"Metadatos: {len(rep['meta'])}", dark),
+              (f"Campos sensibles: {len(rep['privacy'])}", red if rep["privacy"] else green),
+              (f"GPS: {'si' if rep['gps'] else 'no'}", red if rep["gps"] else green)]
+    y, header_next = _report_pdf_header(doc, f"CazadorRecon v{VERSION} - Metadatos (ExifTool)",
+                                        Path(rep["path"]).name, [f"Fecha: {rep['generated_at']}"], counts, None)
+    lay = _ReportLayout(doc, header_next)
+    y = lay.section(y, "Archivo", dark)
+    y = lay.paragraph(y, rep["path"], size=9, color=(0, 0, 0))
+    y -= 6
+    y = lay.section(y, "Metadatos sensibles para la privacidad", red)
+    if not rep["privacy"]:
+        y = lay.paragraph(y, "No se encontraron campos sensibles conocidos.", size=9)
+    for k, v in rep["privacy"]:
+        y = lay.paragraph(y, f"{k}: {v}", size=9, color=(0, 0, 0))
+    if rep["gps"]:
+        lat, lon, alt = rep["gps"]
+        y = lay.paragraph(y, f"GPS: {lat:.6f}, {lon:.6f}" + (f", altitud {alt}" if alt else ""), size=9, color=red)
+        y = lay.link_line(y, "Mapa:", rep["map_url"], size=9)
+    else:
+        y = lay.paragraph(y, "GPS: sin coordenadas", size=9)
+    y -= 6
+    if rep.get("cleaned"):
+        y = lay.section(y, "Limpieza de metadatos (mat2)", green)
+        y = lay.paragraph(y, f"Copia sin metadatos: {rep['cleaned']}", size=9, color=(0, 0, 0))
+        y = lay.paragraph(y, "El archivo original no se modifico.", size=9)
+        y -= 6
+    y = lay.section(y, f"Todos los metadatos ({len(rep['meta'])})", dark)
+    for k in sorted(rep["meta"], key=str):
+        v = rep["meta"][k]
+        if isinstance(v, (dict, list)):
+            import json
+            v = json.dumps(v, ensure_ascii=False)
+        y = lay.paragraph(y, f"{k}: {_clean_text(str(v), 300)}", size=7, color=(0.15, 0.15, 0.15))
+    y -= 6
+    y = lay.section(y, "Notas", gray)
+    y = lay.paragraph(y, "- Revisa los metadatos antes de compartir fotos: pueden revelar ubicacion, "
+                         "dispositivo, autor y fechas.", size=8)
+    y = lay.paragraph(y, "- Para crear una copia sin metadatos usa mat2 (opcion --clean); el original nunca se modifica.",
+                      size=8)
+    _report_pdf_footer(doc)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(doc.build(title=f"CazadorRecon v{VERSION} - Metadatos - {Path(rep['path']).name}"))
+    return path
+
+
+def exif_lookup(file_path, clean=False, interactive=False, open_pdf=True):
+    """
+    Lee metadatos de un archivo local con exiftool, resalta los campos sensibles (GPS, camara,
+    autor, fechas...) y guarda .txt + PDF en results/exif/. Con clean (o si el usuario responde
+    's' en modo interactivo) crea una copia limpia con mat2 sin tocar el original.
+    """
+    path, reason = validate_local_file(file_path)
+    if path is None:
+        print(f"[!] {reason}")
+        return None
+    binary = ensure_system_tool("exiftool")
+    if not binary:
+        return None
+    print(f"\n[+] ExifTool - metadatos de: {path}", flush=True)
+    meta, err = run_exiftool(binary, path)
+    if meta is None:
+        print(f"[!] No se pudieron leer los metadatos: {err}")
+        return None
+    privacy = exif_privacy_summary(meta)
+    gps = extract_gps(meta)
+    print(f"[+] Metadatos leidos: {len(meta)}")
+    print("[+] Metadatos sensibles para la privacidad:")
+    for k, v in privacy:
+        print(f"    {k}: {v}")
+    if not privacy:
+        print("    (no se encontraron campos sensibles conocidos)")
+    map_url = None
+    if gps:
+        lat, lon, alt = gps
+        map_url = osm_link(lat, lon)
+        print(f"    GPS: {lat:.6f}, {lon:.6f}" + (f", altitud {alt}" if alt else ""))
+        print(f"    Mapa: {map_url}")
+    else:
+        print("    GPS: sin coordenadas")
+
+    do_clean = bool(clean)
+    if interactive and not do_clean:
+        try:
+            ans = input("\nCrear una copia SIN metadatos con mat2? El original no se modifica [s/N]: ")
+        except EOFError:
+            ans = ""
+        do_clean = ans.strip().lower() in ("s", "si", "y", "yes")
+    cleaned = None
+    if do_clean:
+        cleaned, cerr = clean_metadata_with_mat2(path)
+        if cleaned:
+            print(f"[OK] Copia sin metadatos: {cleaned}")
+            print(f"[i] El original se conserva intacto: {path}")
+        else:
+            print(f"[!] No se limpio el archivo: {cerr}")
+
+    rep = {"path": str(path), "meta": meta, "privacy": privacy, "gps": gps, "map_url": map_url,
+           "cleaned": str(cleaned) if cleaned else None,
+           "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+    base = f"{sanitize_filename(path.name, 'archivo')}_{timestamp()}"
+    txt_path = save_text("exif", f"{base}.txt", _exif_report_text(rep))
+    print(f"[+] Reporte guardado en: {txt_path}")
+    pdf_path = _write_pdf_safely(txt_path.with_suffix(".pdf"), write_exif_pdf, rep, label="ExifTool")
+    if pdf_path:
+        _pdf_open_after(pdf_path, open_pdf)
+    rep["txt"] = str(txt_path)
+    rep["pdf"] = str(pdf_path) if pdf_path else None
+    return rep
+
+
+# ---------------------------------------------------------------------------
+# theHarvester - OSINT de Dominio (opcion 16, --harvester)
+# ---------------------------------------------------------------------------
+
+HARVESTER_NAMES = ("theHarvester", "theharvester")
+# Fuentes rapidas, gratuitas y sin clave de API compatibles con theHarvester 4.x.
+HARVESTER_DEFAULT_SOURCES = "crtsh,certspotter,hackertarget,rapiddns,duckduckgo"
+HARVESTER_TIMEOUT = 300
+HARVESTER_PDF_MAX_HOSTS = 300
+_HARVESTER_SOURCE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
+
+
+def normalize_harvester_sources(value):
+    """Valida una lista de fuentes 'a,b,c'. Devuelve la lista normalizada o None."""
+    raw = str(value or "").strip().lower()
+    if not raw or raw.startswith("-"):
+        return None
+    parts = [p.strip() for p in raw.split(",")]
+    out = []
+    for p in parts:
+        if not p or not _HARVESTER_SOURCE_RE.match(p):
+            return None
+        if p not in out:
+            out.append(p)
+    return ",".join(out) if out else None
+
+
+def _hv_add(lst, value):
+    value = _clean_text(str(value), 300)
+    if value and value not in lst:
+        lst.append(value)
+
+
+def parse_harvester_json(data):
+    """Extrae emails, hosts, IPs, ASNs y URLs del JSON de theHarvester (-f)."""
+    res = {"emails": [], "hosts": [], "ips": [], "asns": [], "urls": []}
+    if not isinstance(data, dict):
+        return res
+    mapping = {"emails": "emails", "hosts": "hosts", "ips": "ips", "asns": "asns", "urls": "urls",
+               "interesting_urls": "urls", "vhosts": "hosts"}
+    for key, dest in mapping.items():
+        vals = data.get(key)
+        if isinstance(vals, list):
+            for v in vals:
+                if isinstance(v, (str, int, float)):
+                    _hv_add(res[dest], v)
+    return res
+
+
+_HV_SECTION = re.compile(r"^\[\*\]\s+(Emails found|Hosts found|IPs found|ASNS found|Interesting Urls found|URLs found)"
+                         r"\s*:?\s*(\d+)?", re.I)
+_HV_SECTION_MAP = {"emails found": "emails", "hosts found": "hosts", "ips found": "ips", "asns found": "asns",
+                   "interesting urls found": "urls", "urls found": "urls"}
+
+
+def parse_harvester_text(text):
+    """Extrae resultados de la salida de texto de theHarvester por secciones."""
+    res = {"emails": [], "hosts": [], "ips": [], "asns": [], "urls": []}
+    current = None
+    for line in strip_ansi(text or "").splitlines():
+        s = line.strip()
+        m = _HV_SECTION.match(s)
+        if m:
+            current = _HV_SECTION_MAP[m.group(1).lower()]
+            continue
+        if s.startswith("[") or s.startswith("*") and set(s) <= {"*"}:
+            if s.startswith("["):
+                current = None
+            continue
+        if not s or set(s) <= {"-"}:
+            continue
+        if current and " " not in s:
+            _hv_add(res[current], s)
+    return res
+
+
+def merge_harvester_results(*results):
+    out = {"emails": [], "hosts": [], "ips": [], "asns": [], "urls": []}
+    for r in results:
+        for k in out:
+            for v in (r or {}).get(k, []):
+                _hv_add(out[k], v)
+    return out
+
+
+def harvester_host_name(entry):
+    """'sub.example.com:1.2.3.4' -> 'sub.example.com' (sin comodin '*.')."""
+    host = str(entry or "").strip().split(":", 1)[0].strip().lower()
+    return host[2:] if host.startswith("*.") else host
+
+
+def harvester_host_ip(entry):
+    parts = str(entry or "").strip().split(":", 1)
+    return parts[1].strip() if len(parts) == 2 else ""
+
+
+def run_harvester(binary, domain, sources, base, timeout=HARVESTER_TIMEOUT):
+    """Ejecuta theHarvester sin shell. Devuelve (salida_texto, codigo, error)."""
+    cmd = [binary, "-d", domain, "-b", sources, "-q", "-f", str(base)]
+    try:
+        p = subprocess.run(cmd, check=False, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                           cwd=str(Path(base).parent))
+    except subprocess.TimeoutExpired as e:
+        out = (e.stdout or b"")
+        out = out.decode("utf-8", "replace") if isinstance(out, bytes) else str(out)
+        return strip_ansi(out), None, f"theHarvester tardo mas de {timeout} s y se detuvo"
+    except OSError as e:
+        return "", None, f"no se pudo ejecutar theHarvester: {e}"
+    out = (p.stdout or b"").decode("utf-8", "replace") + (p.stderr or b"").decode("utf-8", "replace")
+    return strip_ansi(out), p.returncode, None
+
+
+def _harvester_report_text(rep):
+    r = rep["results"]
+    lines = [f"theHarvester - OSINT de Dominio - CazadorRecon v{VERSION}", f"Fecha: {rep['generated_at']}",
+             f"Dominio: {rep['domain']}", f"Fuentes: {rep['sources']}", ""]
+    for key, label in (("emails", "Emails"), ("hosts", "Hosts / subdominios"), ("ips", "IPs"),
+                       ("asns", "ASNs"), ("urls", "URLs")):
+        lines.append(f"{label} ({len(r[key])}):")
+        lines += [f"  {v}" for v in r[key]] or ["  (ninguno)"]
+        lines.append("")
+    for n in rep["notes"]:
+        lines.append(f"Nota: {n}")
+    lines += ["", "Salida de theHarvester:", rep["output"].rstrip()]
+    return "\n".join(lines) + "\n"
+
+
+def write_harvester_pdf(path, rep):
+    """PDF 1.4 (sin dependencias) con conteos y hosts/URLs clicables."""
+    path = Path(path)
+    dark = (0.10, 0.14, 0.20)
+    green = (0.05, 0.45, 0.18)
+    gray = (0.40, 0.40, 0.40)
+    r = rep["results"]
+    doc = _PdfDoc()
+    counts = [(f"Emails: {len(r['emails'])}", green), (f"Hosts: {len(r['hosts'])}", dark),
+              (f"IPs: {len(r['ips'])}", dark), (f"ASNs: {len(r['asns'])}", dark), (f"URLs: {len(r['urls'])}", dark)]
+    y, header_next = _report_pdf_header(doc, f"CazadorRecon v{VERSION} - theHarvester", rep["domain"],
+                                        [f"Fecha: {rep['generated_at']}", f"Fuentes: {rep['sources']}"],
+                                        counts, None)
+    lay = _ReportLayout(doc, header_next)
+    y = lay.section(y, "Dominio", dark)
+    y = lay.link_line(y, "Sitio:", f"https://{rep['domain']}", size=9)
+    y -= 6
+    y = lay.section(y, f"Emails ({len(r['emails'])})", green)
+    for e in r["emails"] or ["(ninguno)"]:
+        y = lay.paragraph(y, e, size=9, color=(0, 0, 0))
+    y -= 6
+    y = lay.section(y, f"Hosts / subdominios ({len(r['hosts'])})", dark)
+    if not r["hosts"]:
+        y = lay.paragraph(y, "(ninguno)", size=9)
+    items = []
+    for h in r["hosts"][:HARVESTER_PDF_MAX_HOSTS]:
+        name = harvester_host_name(h)
+        ip = harvester_host_ip(h)
+        items.append((f"{name} ({ip})" if ip else name, domain_url(name)))
+    y = lay.columns(y, items, size=8)
+    if len(r["hosts"]) > HARVESTER_PDF_MAX_HOSTS:
+        y = lay.paragraph(y, f"... y {len(r['hosts']) - HARVESTER_PDF_MAX_HOSTS} mas (ver el archivo .txt / .json).",
+                          size=8)
+    y -= 6
+    for key, label in (("ips", "IPs"), ("asns", "ASNs")):
+        y = lay.section(y, f"{label} ({len(r[key])})", dark)
+        if not r[key]:
+            y = lay.paragraph(y, "(ninguno)", size=9)
+        y = lay.columns(y, [(v, None) for v in r[key]], size=8)
+        y -= 6
+    y = lay.section(y, f"URLs ({len(r['urls'])})", dark)
+    if not r["urls"]:
+        y = lay.paragraph(y, "(ninguno)", size=9)
+    for u in r["urls"][:HARVESTER_PDF_MAX_HOSTS]:
+        y = lay.link_line(y, "", u, size=8)
+    y -= 6
+    if rep["notes"]:
+        y = lay.section(y, "Notas", gray)
+        for n in rep["notes"]:
+            y = lay.paragraph(y, f"- {n}", size=8)
+    _report_pdf_footer(doc)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(doc.build(title=f"CazadorRecon v{VERSION} - theHarvester - {rep['domain']}"))
+    return path
+
+
+def harvester_lookup(domain, sources=None, open_pdf=True, runner=None):
+    """
+    Ejecuta theHarvester sobre un dominio con fuentes publicas sin clave, guarda la salida
+    (.txt, y .json/.xml si theHarvester los genera) y un PDF en results/harvester/.
+    """
+    import json
+
+    dom = normalize_domain_arg(domain)
+    if not dom:
+        print(f"[!] Dominio no valido: '{_clean_text(str(domain or ''), 80)}'. Ejemplo: example.com")
+        return None
+    src = normalize_harvester_sources(sources if sources not in (None, "") else HARVESTER_DEFAULT_SOURCES)
+    if not src:
+        print(f"[!] Fuentes no validas: '{_clean_text(str(sources), 80)}'. Usa nombres separados por comas, "
+              f"p. ej. {HARVESTER_DEFAULT_SOURCES}")
+        return None
+    binary = ensure_system_tool("theharvester", HARVESTER_NAMES, allow_pip_git=HARVESTER_GIT)
+    if not binary:
+        return None
+    print(f"\n[+] theHarvester - OSINT de dominio: {dom}", flush=True)
+    print(f"[*] Fuentes: {src}", flush=True)
+    folder = ensure_results_dir("harvester")
+    # theHarvester recorta la extension en el ultimo punto (-f x.y -> x.json), asi que el nombre base no lleva puntos.
+    base = folder / f"{sanitize_filename(dom, 'dominio').replace('.', '_')}_{timestamp()}"
+    output, rc, err = (runner or run_harvester)(binary, dom, src, base)
+    notes = []
+    if err:
+        notes.append(err)
+        print(f"[!] {err}")
+    elif rc not in (0, None):
+        notes.append(f"theHarvester termino con codigo {rc}.")
+        print(f"[!] theHarvester termino con codigo {rc}.")
+
+    json_results = None
+    json_path = Path(str(base) + ".json")
+    if json_path.is_file():
+        try:
+            json_results = parse_harvester_json(json.loads(json_path.read_text(encoding="utf-8", errors="replace")))
+        except (OSError, ValueError):
+            notes.append("No se pudo leer el JSON generado por theHarvester.")
+    results = merge_harvester_results(json_results, parse_harvester_text(output))
+    for key, label in (("emails", "Emails"), ("hosts", "Hosts / subdominios"), ("ips", "IPs"),
+                       ("asns", "ASNs"), ("urls", "URLs")):
+        print(f"[+] {label}: {len(results[key])}")
+        for v in results[key][:15]:
+            print(f"    {v}")
+        if len(results[key]) > 15:
+            print(f"    ... y {len(results[key]) - 15} mas")
+
+    rep = {"domain": dom, "sources": src, "results": results, "notes": notes, "output": output or "",
+           "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+    txt_path = Path(str(base) + ".txt")
+    txt_path.write_text(_harvester_report_text(rep), encoding="utf-8")
+    print(f"[+] Reporte guardado en: {txt_path}")
+    for ext in (".json", ".xml"):
+        p = Path(str(base) + ext)
+        if p.is_file():
+            print(f"[+] Archivo {ext} de theHarvester: {p}")
+    pdf_path = _write_pdf_safely(Path(str(base) + ".pdf"), write_harvester_pdf, rep, label="theHarvester")
+    if pdf_path:
+        _pdf_open_after(pdf_path, open_pdf)
+    rep["txt"] = str(txt_path)
+    rep["pdf"] = str(pdf_path) if pdf_path else None
+    return rep if not err else None
+
+
+# ---------------------------------------------------------------------------
+# IP Geolocation / Recon (opcion 17, --ip)
+# ---------------------------------------------------------------------------
+
+IP_GEO_TIMEOUT = 10
+IP_GEO_MAX_BYTES = 512 * 1024
+IP_GEO_DISCLAIMER = ("La geolocalizacion por IP es APROXIMADA (nivel de pais/region/ciudad del proveedor, "
+                     "NO una direccion exacta) y puede reflejar la ubicacion de una VPN, proxy o NAT del operador.")
+
+
+def classify_ip(ip_text):
+    """Devuelve (ip_normalizada, tipo) donde tipo es 'publica' o una descripcion local."""
+    import ipaddress
+
+    ip = ipaddress.ip_address(str(ip_text).split("%", 1)[0])
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped:
+        ip = mapped
+    checks = (("is_unspecified", "no especificada"), ("is_loopback", "loopback (local)"),
+              ("is_link_local", "link-local"), ("is_multicast", "multicast"))
+    for attr, label in checks:
+        if getattr(ip, attr):
+            return str(ip), label
+    if ip.is_private:
+        return str(ip), "privada"
+    if ip.version == 6 and getattr(ip, "is_site_local", False):
+        return str(ip), "site-local"
+    if not _ip_is_public(str(ip)):
+        return str(ip), "reservada"
+    return str(ip), "publica"
+
+
+def parse_ip_target(value, resolver=None):
+    """
+    Acepta una IPv4/IPv6 o un dominio. Devuelve (entrada, dominio_o_None, [ips], None)
+    o (None, None, [], motivo).
+    """
+    import ipaddress
+
+    raw = str(value or "").strip()
+    if len(raw) >= 2 and raw[0] == "[" and "]" in raw:
+        raw = raw[1:raw.index("]")]
+    if not raw:
+        return None, None, [], "No se indico ninguna IP ni dominio."
+    if raw.startswith("-"):
+        return None, None, [], "La entrada no puede empezar por '-'."
+    try:
+        ip = ipaddress.ip_address(raw.split("%", 1)[0])
+        return str(ip), None, [str(ip)], None
+    except ValueError:
+        pass
+    dom = normalize_domain_arg(raw)
+    if not dom:
+        return None, None, [], f"IP o dominio no valido: '{_clean_text(raw, 80)}'. Ejemplos: 8.8.8.8, example.com"
+    ips = (resolver or resolve_host_ips)(dom)
+    if not ips:
+        return None, dom, [], f"No se pudo resolver el dominio {dom}."
+    return dom, dom, ips, None
+
+
+def _num_or_none(v):
+    import math
+
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def parse_ipwhois(data):
+    """Normaliza la respuesta de https://ipwho.is/<ip>. Devuelve dict o None si fallo."""
+    if not isinstance(data, dict) or data.get("success") is False:
+        return None
+    conn = data.get("connection") if isinstance(data.get("connection"), dict) else {}
+    tz = data.get("timezone") if isinstance(data.get("timezone"), dict) else {}
+    asn = conn.get("asn")
+    return {
+        "source": "ipwho.is",
+        "country": _clean_text(str(data.get("country") or ""), 100),
+        "country_code": _clean_text(str(data.get("country_code") or ""), 10),
+        "region": _clean_text(str(data.get("region") or ""), 100),
+        "city": _clean_text(str(data.get("city") or ""), 100),
+        "postal": _clean_text(str(data.get("postal") or ""), 30),
+        "timezone": _clean_text(str(tz.get("id") or ""), 60),
+        "isp": _clean_text(str(conn.get("isp") or ""), 150),
+        "org": _clean_text(str(conn.get("org") or ""), 150),
+        "asn": f"AS{asn}" if asn not in (None, "") else "",
+        "lat": _num_or_none(data.get("latitude")),
+        "lon": _num_or_none(data.get("longitude")),
+    }
+
+
+def parse_ipinfo(data):
+    """Normaliza la respuesta de https://ipinfo.io/<ip>/json. Devuelve dict o None si fallo."""
+    if not isinstance(data, dict) or data.get("error") or not (data.get("country") or data.get("city") or data.get("org")):
+        return None
+    lat = lon = None
+    loc = str(data.get("loc") or "")
+    if "," in loc:
+        a, b = loc.split(",", 1)
+        lat, lon = _num_or_none(a), _num_or_none(b)
+    org = _clean_text(str(data.get("org") or ""), 150)
+    asn = ""
+    m = re.match(r"^(AS\d+)\s*(.*)$", org)
+    if m:
+        asn, org = m.group(1), m.group(2)
+    return {
+        "source": "ipinfo.io",
+        "country": _clean_text(str(data.get("country") or ""), 100),
+        "country_code": _clean_text(str(data.get("country") or ""), 10),
+        "region": _clean_text(str(data.get("region") or ""), 100),
+        "city": _clean_text(str(data.get("city") or ""), 100),
+        "postal": _clean_text(str(data.get("postal") or ""), 30),
+        "timezone": _clean_text(str(data.get("timezone") or ""), 60),
+        "isp": org,
+        "org": org,
+        "asn": asn,
+        "lat": lat,
+        "lon": lon,
+    }
+
+
+def geolocate_ip(ip, fetcher=None):
+    """Consulta ipwho.is y, si falla, ipinfo.io (HTTPS, sin clave). Devuelve (geo, notas)."""
+    import urllib.parse
+
+    fetch = fetcher or (lambda url: _https_json(url, timeout=IP_GEO_TIMEOUT, max_bytes=IP_GEO_MAX_BYTES)[1])
+    q = urllib.parse.quote(ip, safe=":.")
+    notes = []
+    for url, parser, name in ((f"https://ipwho.is/{q}", parse_ipwhois, "ipwho.is"),
+                              (f"https://ipinfo.io/{q}/json", parse_ipinfo, "ipinfo.io")):
+        try:
+            geo = parser(fetch(url))
+        except Exception as e:
+            notes.append(f"{name}: {_clean_text(str(e) or e.__class__.__name__, 120)}")
+            continue
+        if geo:
+            return geo, notes
+        notes.append(f"{name}: sin datos utiles")
+    return None, notes
+
+
+def _valid_coords(lat, lon):
+    return lat is not None and lon is not None and -90 <= lat <= 90 and -180 <= lon <= 180
+
+
+def _ip_entry_lines(e):
+    lines = [f"IP: {e['ip']}  ({e['kind']})"]
+    if e.get("reverse"):
+        lines.append(f"  DNS inverso: {e['reverse']}")
+    geo = e.get("geo")
+    if e["kind"] != "publica":
+        lines.append("  IP local/privada/reservada: no se consulta ningun servicio externo de geolocalizacion.")
+    elif not geo:
+        lines.append("  Geolocalizacion: no disponible.")
+    else:
+        lines.append(f"  Fuente: {geo['source']}")
+        lines += _kv_lines([("Pais", geo["country"]), ("Region", geo["region"]), ("Ciudad", geo["city"]),
+                            ("Codigo postal", geo["postal"]), ("Zona horaria", geo["timezone"]),
+                            ("ISP", geo["isp"]), ("Organizacion", geo["org"]), ("ASN", geo["asn"])])
+        if _valid_coords(geo["lat"], geo["lon"]):
+            lines.append(f"  Coordenadas aproximadas: {geo['lat']:.4f}, {geo['lon']:.4f}")
+            lines.append(f"  Mapa: {osm_link(geo['lat'], geo['lon'])}")
+    for n in e.get("notes") or []:
+        lines.append(f"  Nota: {n}")
+    return lines
+
+
+def _ip_report_text(rep):
+    lines = [f"IP Geolocation / Recon - CazadorRecon v{VERSION}", f"Fecha: {rep['generated_at']}",
+             f"Objetivo: {rep['target']}"]
+    if rep.get("domain"):
+        lines.append(f"Dominio resuelto: {rep['domain']} -> {', '.join(e['ip'] for e in rep['entries'])}")
+    lines.append("")
+    for e in rep["entries"]:
+        lines += _ip_entry_lines(e)
+        lines.append("")
+    lines += ["Aviso:", f"  {IP_GEO_DISCLAIMER}"]
+    return "\n".join(lines) + "\n"
+
+
+def write_ip_pdf(path, rep):
+    """PDF 1.4 (sin dependencias) de geolocalizacion de IP con enlace a OpenStreetMap."""
+    path = Path(path)
+    dark = (0.10, 0.14, 0.20)
+    accent = (0.70, 0.35, 0.05)
+    gray = (0.40, 0.40, 0.40)
+    doc = _PdfDoc()
+    public = sum(1 for e in rep["entries"] if e["kind"] == "publica")
+    counts = [(f"IPs: {len(rep['entries'])}", dark), (f"Publicas: {public}", dark)]
+    y, header_next = _report_pdf_header(doc, f"CazadorRecon v{VERSION} - IP Geolocation", rep["target"],
+                                        [f"Fecha: {rep['generated_at']}"], counts, None)
+    lay = _ReportLayout(doc, header_next)
+    if rep.get("domain"):
+        y = lay.section(y, "Dominio", dark)
+        y = lay.link_line(y, "Sitio:", f"https://{rep['domain']}", size=9)
+        y -= 6
+    for e in rep["entries"]:
+        y = lay.section(y, f"IP {e['ip']} ({e['kind']})", dark)
+        for line in _ip_entry_lines(e)[1:]:
+            s = line.strip()
+            if s.startswith("Mapa: "):
+                y = lay.link_line(y, "Mapa:", s[6:], size=9)
+            else:
+                y = lay.paragraph(y, s, size=9, color=(0, 0, 0))
+        y -= 6
+    y = lay.section(y, "Aviso", accent)
+    y = lay.paragraph(y, IP_GEO_DISCLAIMER, size=9, color=accent)
+    y = lay.paragraph(y, "Fuentes: ipwho.is (principal) e ipinfo.io (respaldo), sin clave de API.", size=8, color=gray)
+    _report_pdf_footer(doc)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(doc.build(title=f"CazadorRecon v{VERSION} - IP - {rep['target']}"))
+    return path
+
+
+def ip_lookup(value, open_pdf=True, fetcher=None, resolver=None, rdns=None):
+    """
+    Geolocalizacion aproximada de una IP o dominio. Las IPs privadas/locales/reservadas se
+    informan localmente sin enviarlas a servicios externos. Guarda .txt, .json y PDF en results/ip/.
+    """
+    target, dom, ips, reason = parse_ip_target(value, resolver)
+    if target is None:
+        print(f"[!] {reason}")
+        return None
+    print(f"\n[+] IP Geolocation / Recon: {target}", flush=True)
+    if dom:
+        print(f"[+] {dom} resuelve a: {', '.join(ips)}")
+    entries = []
+    for ip in ips:
+        norm, kind = classify_ip(ip)
+        e = {"ip": norm, "kind": kind, "reverse": (rdns or reverse_dns)(norm), "geo": None, "notes": []}
+        if kind == "publica":
+            print(f"[*] Consultando geolocalizacion de {norm}...", flush=True)
+            e["geo"], e["notes"] = geolocate_ip(norm, fetcher)
+        entries.append(e)
+        for line in _ip_entry_lines(e):
+            print(line)
+    print(f"\n[i] {IP_GEO_DISCLAIMER}")
+
+    rep = {"target": target, "domain": dom, "entries": entries,
+           "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+    safe = sanitize_filename(target.replace(":", "_"), "ip")
+    base = f"{safe}_{timestamp()}"
+    txt_path = save_text("ip", f"{base}.txt", _ip_report_text(rep))
+    print(f"[+] Reporte guardado en: {txt_path}")
+    _save_json("ip", f"{base}.json", {k: v for k, v in rep.items()})
+    print(f"[+] JSON guardado en: {txt_path.with_suffix('.json')}")
+    pdf_path = _write_pdf_safely(txt_path.with_suffix(".pdf"), write_ip_pdf, rep, label="IP")
+    if pdf_path:
+        _pdf_open_after(pdf_path, open_pdf)
+    rep["txt"] = str(txt_path)
+    rep["pdf"] = str(pdf_path) if pdf_path else None
+    return rep
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -4242,6 +5618,18 @@ def build_parser():
                         help="imagen de perfil (Telegram, Gravatar, GitHub, URL o archivo local) y busqueda inversa (PDF)")
     parser.add_argument("--image-type", choices=list(IMAGE_SOURCE_TYPES), default="auto",
                         help="tipo de fuente para --image (por defecto: auto)")
+    parser.add_argument("--whois", metavar="DOMINIO",
+                        help="WHOIS / reconocimiento de dominio (whois o respaldo RDAP por HTTPS) con DNS y PDF")
+    parser.add_argument("--exif", metavar="ARCHIVO",
+                        help="ExifTool: lee los metadatos de un archivo o foto local y genera PDF")
+    parser.add_argument("--clean", action="store_true",
+                        help="con --exif: crea una copia sin metadatos con mat2 (el original nunca se modifica)")
+    parser.add_argument("--harvester", metavar="DOMINIO",
+                        help="theHarvester: emails, hosts, IPs y ASNs publicos de un dominio (PDF)")
+    parser.add_argument("--harvester-sources", metavar="FUENTES",
+                        help=f"fuentes para --harvester separadas por comas (por defecto: {HARVESTER_DEFAULT_SOURCES})")
+    parser.add_argument("--ip", metavar="IP_O_DOMINIO",
+                        help="IP Geolocation: ubicacion aproximada, ISP/ASN y DNS inverso de una IP o dominio (PDF)")
     parser.add_argument("--no-anim", action="store_true",
                         help="no muestra la animacion de inicio del menu interactivo")
     parser.add_argument("--no-open", action="store_true",
@@ -4285,6 +5673,20 @@ def main(argv=None):
             return 0 if email_pivot(args.pivot) else 1
         if args.image is not None:
             return 0 if image_recon(args.image, source_type=args.image_type) else 1
+        if args.whois is not None:
+            return 0 if whois_lookup(args.whois) else 1
+        if args.exif is not None:
+            return 0 if exif_lookup(args.exif, clean=args.clean) else 1
+        if args.clean:
+            print("[!] --clean solo se usa junto con --exif ARCHIVO.")
+            return 2
+        if args.harvester is not None:
+            return 0 if harvester_lookup(args.harvester, args.harvester_sources) else 1
+        if args.harvester_sources is not None:
+            print("[!] --harvester-sources solo se usa junto con --harvester DOMINIO.")
+            return 2
+        if args.ip is not None:
+            return 0 if ip_lookup(args.ip) else 1
         # Sin opciones o con --menu: menu interactivo
         if should_play_animation(args.no_anim):
             play_hunter_animation()

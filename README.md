@@ -92,6 +92,12 @@ python cazadorrecon.py --ignorant 12025550123 --no-open                # Ignoran
 python cazadorrecon.py --pivot user@example.com --no-open              # Pivote correo -> usuario + Gravatar (PDF)
 python cazadorrecon.py --image octocat --image-type github --no-open    # Imagen de perfil + busqueda inversa (PDF)
 python cazadorrecon.py --image ./foto_whatsapp.jpg --no-open            # Busqueda inversa de una foto local
+python cazadorrecon.py --whois example.com --no-open                    # WHOIS / RDAP de un dominio (PDF)
+python cazadorrecon.py --exif ./foto.jpg --no-open                      # ExifTool: metadatos de una foto (PDF)
+python cazadorrecon.py --exif ./foto.jpg --clean --no-open              # Ademas crea una copia sin metadatos con mat2
+python cazadorrecon.py --harvester example.com --no-open                # theHarvester: OSINT de dominio (PDF)
+python cazadorrecon.py --harvester example.com --harvester-sources crtsh,certspotter --no-open
+python cazadorrecon.py --ip 8.8.8.8 --no-open                           # IP Geolocation de una IP o dominio (PDF)
 python cazadorrecon.py --anim                       # muestra la animacion de inicio una vez y sale
 python cazadorrecon.py --no-anim                    # abre el menu sin la animacion de inicio
 python cazadorrecon.py --version
@@ -119,9 +125,13 @@ En el menu interactivo, `Ctrl+C` o el fin de la entrada (EOF) cierran el program
 | 11 | Ignorant (Telefono en IG/Snap/Amazon) | Se instala solo si falta (`ignorant`, `phonenumbers`) | `results/ignorant/<digitos>_<fecha>.txt` y reporte `.pdf` |
 | 12 | Pivote Correo -> Usuario (+ Gravatar) | Integrado (solo biblioteca estandar) | `results/pivot/<email>_<fecha>.txt` y reporte `.pdf` |
 | 13 | Imagen de Perfil + Busqueda Inversa | Integrado (solo biblioteca estandar; SerpApi opcional con `SERPAPI_API_KEY`) | `results/images/<fuente>_<fecha>.<ext>`, `.txt` y reporte `.pdf` |
-| 14 | Salir | - | - |
+| 14 | WHOIS / Reconocimiento de Dominio | `whois` se instala solo si falta; respaldo RDAP por HTTPS sin instalar nada | `results/whois/<dominio>_<fecha>.txt`, `.json` (si se uso RDAP) y reporte `.pdf` |
+| 15 | ExifTool (Metadatos de Archivos / Fotos) | `exiftool` se instala solo si falta; `--clean` usa `mat2` | `results/exif/<archivo>_<fecha>.txt` y reporte `.pdf` |
+| 16 | theHarvester (OSINT de Dominio) | Se instala solo si falta (`theharvester` de apt en Kali o desde GitHub) | `results/harvester/<dominio_con_guiones_bajos>_<fecha>.txt`, `.json`, `.xml` y reporte `.pdf` |
+| 17 | IP Geolocation / Recon | Integrado (solo biblioteca estandar; ipwho.is / ipinfo.io sin clave) | `results/ip/<ip_o_dominio>_<fecha>.txt`, `.json` y reporte `.pdf` |
+| 18 | Salir | - | - |
 
-> Nota: en v21.0 se agrego Holehe como opcion 3, por lo que las opciones 3-8 anteriores se desplazaron un lugar. Despues se agrego PhoneInfoga como opcion 9 y Salir paso a 10. Luego se agregaron User Scanner (10), Ignorant (11) y Pivote Correo -> Usuario (12), y Salir paso a 13. Despues se agrego Imagen de Perfil + Busqueda Inversa (13) y Salir paso a 14; las opciones 1-12 no cambiaron.
+> Nota: en v21.0 se agrego Holehe como opcion 3, por lo que las opciones 3-8 anteriores se desplazaron un lugar. Despues se agrego PhoneInfoga como opcion 9 y Salir paso a 10. Luego se agregaron User Scanner (10), Ignorant (11) y Pivote Correo -> Usuario (12), y Salir paso a 13. Despues se agrego Imagen de Perfil + Busqueda Inversa (13) y Salir paso a 14; las opciones 1-12 no cambiaron. Luego se agregaron WHOIS (14), ExifTool (15), theHarvester (16) e IP Geolocation (17), y Salir paso a 18; las opciones 1-13 no cambiaron.
 
 ## Pruebas
 
@@ -233,6 +243,41 @@ export SERPAPI_API_KEY=tu_clave   # opcional
 python cazadorrecon.py --image @telegram --no-open
 python cazadorrecon.py --image user@example.com --image-type gravatar --no-open
 ```
+
+
+## WHOIS / Reconocimiento de Dominio (opcion 14, `--whois`)
+
+- Acepta un dominio o una URL (`example.com`, `https://Example.com/ruta`): quita esquema, ruta, puerto y punto final, pasa a minusculas y convierte dominios internacionales (IDN) a punycode. Rechaza entradas vacias, que empiezan por `-`, con espacios o caracteres de shell, correos e IPs.
+- Usa el binario `whois` si esta instalado. Si falta, se instala solo (`pkg install whois` en Termux, `sudo apt install whois` en Debian/Kali), salvo con `--no-auto-install`.
+- Si `whois` no esta disponible o falla (por ejemplo si la red bloquea el puerto 43), consulta **RDAP por HTTPS** con la biblioteca estandar (`https://rdap.org/domain/<dominio>`, solo redirecciones HTTPS, tiempo y tamano limitados) y guarda tambien el JSON.
+- Muestra las IPs resueltas por DNS (`socket.getaddrinfo`), registrador, fechas, servidores de nombres y estado.
+- Guarda `.txt` y un PDF con enlaces clicables al sitio y a RDAP en `results/whois/`. El PDF se abre solo con las mismas reglas que Sherlock (`--no-open`, `CAZADOR_NO_OPEN`, solo si la salida es terminal).
+
+## ExifTool - Metadatos de Archivos / Fotos (opcion 15, `--exif`, `--clean`)
+
+- Lee los metadatos de un archivo local con `exiftool -j` (si falla, usa la salida de texto). La ruta se pasa siempre despues de `--`, asi que un nombre que empieza por `-` nunca se interpreta como opcion. En la linea de comandos usa `--exif=-archivo.jpg` o `--exif ./-archivo.jpg`.
+- Si falta `exiftool`, se instala solo: `pkg install exiftool` (Termux) o `sudo apt install libimage-exiftool-perl` (Debian/Kali).
+- Resalta los campos sensibles para la privacidad: GPS (con enlace a OpenStreetMap solo si hay latitud/longitud validas), marca y modelo de camara, software, autor, fechas, dimensiones, tipo MIME y tamano.
+- Limpieza opcional: en el menu pregunta `Crear una copia SIN metadatos con mat2? ... [s/N]`; por CLI usa `--clean`. Usa `mat2` (`pkg install mat2` / `sudo apt install mat2`) y **nunca modifica ni borra el original**: mat2 crea `<nombre>.cleaned.<ext>` junto al archivo. Si esa copia ya existe, no se sobrescribe.
+- Guarda `.txt` y PDF en `results/exif/`.
+
+## theHarvester - OSINT de Dominio (opcion 16, `--harvester`, `--harvester-sources`)
+
+- Usa el mismo validador de dominios que WHOIS.
+- Busca `theHarvester` y `theharvester` (Kali instala `theharvester`; la instalacion desde GitHub crea `theHarvester`), tambien en `.venv/bin`, `bin/` y `~/.local/bin`.
+- Si falta, se instala solo: `theharvester` con apt en Kali. En Debian/Termux no hay paquete, asi que se instala con pip desde GitHub en la version 4.11.1 (`pip install 'git+https://github.com/laramies/theHarvester.git@4.11.1'`), porque la rama principal actual exige Python >= 3.14 y el paquete de PyPI es un 0.0.1 vacio. Requiere `git`.
+- Fuentes por defecto, rapidas y sin clave de API: `crtsh,certspotter,hackertarget,rapiddns,duckduckgo` (compatibles con theHarvester 4.x; `anubis` ya no aparece en esa version). Cambia las fuentes con `--harvester-sources` o en el menu.
+- Se ejecuta sin shell, con tiempo limite de 300 s. Lee el JSON/XML que genera theHarvester y su salida de texto: emails, hosts/subdominios, IPs, ASNs y URLs.
+- Guarda `.txt`, `.json`/`.xml` y un PDF con conteos y hosts clicables en `results/harvester/`. theHarvester recorta el nombre en el ultimo punto, por eso los archivos usan `example_com_<fecha>`.
+
+## IP Geolocation / Recon (opcion 17, `--ip`)
+
+- Acepta una IPv4, una IPv6 (tambien entre corchetes) o un dominio, que se resuelve primero por DNS. Rechaza entradas vacias, que empiezan por `-`, con espacios o caracteres de shell.
+- Las IPs privadas, loopback, link-local, multicast, no especificadas o reservadas se informan localmente y **no se envian** a ningun servicio externo.
+- Para IPs publicas consulta por HTTPS `https://ipwho.is/<ip>` y, si falla, `https://ipinfo.io/<ip>/json` (sin clave de API), y hace DNS inverso.
+- Muestra pais, region, ciudad, codigo postal, zona horaria, ISP, organizacion, ASN, DNS inverso y coordenadas aproximadas con enlace a OpenStreetMap solo si son validas.
+- Incluye siempre el aviso de que la geolocalizacion por IP es **aproximada** (nivel de proveedor/ciudad, no una direccion exacta) y puede reflejar una VPN o el NAT del operador.
+- Guarda `.txt`, `.json` y PDF en `results/ip/`.
 
 ## Otras herramientas recomendadas
 
