@@ -62,6 +62,126 @@ def timestamp():
     return datetime.now().strftime("%Y%m%d_%H%M%S")
 
 
+# Todos los reportes PDF se guardan juntos en <repo>/cazador-resultados/ (los .txt/.json/.xml siguen en results/<herramienta>/).
+PDF_DIR_NAME = "cazador-resultados"
+
+
+def pdf_results_dir():
+    """Carpeta unica de PDFs: junto a la carpeta de resultados (respeta CAZADOR_RESULTS_DIR). Se crea si falta."""
+    folder = Path(RESULT_DIR).parent / PDF_DIR_NAME
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def pdf_output_path(tool_name, stem):
+    """Ruta nueva y sin colisiones: cazador-resultados/<herramienta>_<nombre>_<fecha>.pdf."""
+    folder = pdf_results_dir()
+    clean_stem = re.sub(r"_\d{8}_\d{6}$", "", str(stem)) or str(stem)
+    base = f"{sanitize_filename(tool_name, 'cazador', 30)}_{sanitize_filename(clean_stem, 'reporte', 80)}_{timestamp()}"
+    path = folder / f"{base}.pdf"
+    n = 2
+    while path.exists():
+        path = folder / f"{base}_{n}.pdf"
+        n += 1
+    return path
+
+
+# Pregunta "Quieres PDF?" (se fuerza con --pdf / --no-pdf).
+PDF_CHOICE = None  # None = preguntar si hay terminal; True/False = forzado por --pdf/--no-pdf
+PDF_PROMPT = "Quieres generar PDF de los resultados? (yes/no): "
+_PDF_YES = {"yes", "y", "si", "sí", "s"}
+_PDF_NO = {"no", "n"}
+
+
+def _stdin_is_tty():
+    try:
+        return bool(sys.stdin.isatty())
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def ask_want_pdf(want_pdf=None, default_non_tty=True):
+    """
+    Decide si se genera el PDF.
+    - want_pdf explicito (True/False) manda.
+    - --pdf / --no-pdf fuerzan la respuesta sin preguntar.
+    - Si la entrada es una terminal, pregunta 'Quieres generar PDF de los resultados? (yes/no): '.
+      Acepta yes/y/si/si con tilde/s y no/n (sin distinguir mayusculas). Reintenta hasta 3 veces;
+      si no hay respuesta valida, o EOF/Ctrl+C, usa False.
+    - Sin terminal (scripts, tuberias) conserva el comportamiento anterior: genera el PDF.
+    """
+    if want_pdf is not None:
+        return bool(want_pdf)
+    if PDF_CHOICE is not None:
+        return PDF_CHOICE
+    if not _stdin_is_tty():
+        return default_non_tty
+    for _ in range(3):
+        try:
+            ans = input(PDF_PROMPT).strip().lower()
+        except EOFError:
+            print()
+            return False
+        except KeyboardInterrupt:
+            print("\n[i] PDF omitido.")
+            return False
+        if ans in _PDF_YES:
+            return True
+        if ans in _PDF_NO:
+            return False
+        print("[!] Responde yes o no.")
+    return False
+
+
+def pdf_skipped_note(txt_path=None):
+    msg = "[i] PDF omitido (respondiste no)."
+    if txt_path:
+        msg += f" Los resultados completos estan arriba y en: {txt_path}"
+    else:
+        msg += " Los resultados completos se muestran en pantalla."
+    print(msg)
+
+
+def write_text_pdf(path, title, subtitle, text):
+    """PDF 1.4 sencillo (sin dependencias) con un texto de resultados linea por linea."""
+    path = Path(path)
+    dark = (0.10, 0.14, 0.20)
+    doc = _PdfDoc()
+    y, header_next = _report_pdf_header(doc, f"CazadorRecon v{VERSION} - {title}", subtitle,
+                                        [f"Fecha: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"], [], None)
+    lay = _ReportLayout(doc, header_next)
+    for line in strip_ansi(text or "").splitlines():
+        if not line.strip():
+            y -= 6
+            continue
+        stripped = line.strip()
+        url = safe_http_url(stripped)
+        if url:
+            y = lay.link_line(y, "", url, size=8)
+        else:
+            y = lay.paragraph(y, line.rstrip(), size=8, color=(0.1, 0.1, 0.1))
+    _report_pdf_footer(doc)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(doc.build(title=f"CazadorRecon v{VERSION} - {title} - {subtitle}"))
+    return path
+
+
+def finish_text_report(tool, stem, title, subtitle, text, want_pdf=None, open_pdf=True, txt_path=None):
+    """Para herramientas sin PDF propio: si el usuario quiere PDF, lo crea en cazador-resultados/."""
+    if not ask_want_pdf(want_pdf):
+        pdf_skipped_note(txt_path)
+        return None
+    try:
+        pdf_path = pdf_output_path(tool, stem)
+        write_text_pdf(pdf_path, title, subtitle, text)
+    except Exception as e:
+        print(f"[!] No se pudo generar el PDF de {title}: {e}")
+        return None
+    print(f"[+] PDF guardado en: {pdf_path}")
+    _pdf_open_after(pdf_path, open_pdf)
+    return pdf_path
+
+
 def save_text(subfolder, filename, content):
     """Guarda texto en results/<subfolder>/<filename> y devuelve la ruta."""
     folder = ensure_results_dir(subfolder)
@@ -677,7 +797,7 @@ def report_result(name, returncode, output_path=None):
     return True
 
 
-def username_search(tool, username):
+def username_search(tool, username, want_pdf=None):
     """Sherlock / Maigret: busqueda de username, resultados en results/<tool>/."""
     username = (username or "").strip()
     if not username:
@@ -688,22 +808,53 @@ def username_search(tool, username):
     if tool == "sherlock":
         # Sherlock 0.16+ no crea el .txt por defecto; --txt lo habilita para generar el PDF.
         args.append("--txt")
+    want = ask_want_pdf(want_pdf)
     print(f"\n[+] Ejecutando {tool} para: {username}", flush=True)
     started_at = datetime.now().timestamp()
-    rc = run_external(tool, args)
+    captured = None
+    if tool == "maigret":
+        # Maigret: se captura la salida para poder incluirla en el PDF y se muestra en pantalla.
+        binary = ensure_tool("maigret")
+        if not binary:
+            return False
+        try:
+            proc = subprocess.run([binary, *args], check=False, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace")
+            rc = proc.returncode
+            captured = strip_ansi((proc.stdout or "") + (proc.stderr or ""))
+        except OSError as e:
+            print(f"[!] No se pudo ejecutar maigret: {e}")
+            rc, captured = -1, ""
+        if captured:
+            print(captured, end="" if captured.endswith("\n") else "\n")
+    else:
+        rc = run_external(tool, args)
     ok = report_result(tool, rc, out_dir)
     if ok and tool == "sherlock":
-        export_sherlock_pdf(username, out_dir, started_at)
+        if want:
+            export_sherlock_pdf(username, out_dir, started_at)
+        else:
+            txt = find_sherlock_txt(out_dir, username, started_at)
+            if txt is not None:
+                try:
+                    print("\n" + txt.read_text(encoding="utf-8", errors="replace").rstrip())
+                except OSError:
+                    pass
+            pdf_skipped_note(txt)
+    elif ok and tool == "maigret":
+        finish_text_report("maigret", sanitize_filename(username, "usuario"), "Maigret", username,
+                           captured or "", want_pdf=want, txt_path=out_dir)
     return ok
 
 
-def holehe_lookup(email, open_pdf=True):
+def holehe_lookup(email, open_pdf=True, want_pdf=None):
     """Holehe: comprueba en que sitios esta registrado un email."""
     email = (email or "").strip()
     if not email or "@" not in email:
         print("[!] Ingresa un correo electronico valido.")
         return False
     out_dir = ensure_results_dir("holehe")
+    want = ask_want_pdf(want_pdf)
     print(f"\n[+] Ejecutando holehe para: {email}", flush=True)
     # Nota: holehe con -C termina con exit("...") y devuelve codigo 1 aunque tenga exito,
     # por eso no usamos -C; capturamos la salida y la guardamos nosotros.
@@ -725,11 +876,14 @@ def holehe_lookup(email, open_pdf=True):
     path = out_dir / f"{sanitize_filename(email, 'email')}_{timestamp()}.txt"
     path.write_text(output, encoding="utf-8")
     ok = report_result("holehe", 0, path)
-    export_holehe_pdf(path, email, open_pdf=open_pdf)
+    if want:
+        export_holehe_pdf(path, email, open_pdf=open_pdf)
+    else:
+        pdf_skipped_note(path)
     return ok
 
 
-def web_downloader(url=None, folder_name=None):
+def web_downloader(url=None, folder_name=None, want_pdf=None):
     """Descarga un sitio web con HTTrack hacia results/websites/."""
     if url is None:
         url = input("\nIngresa la URL del sitio web: ")
@@ -760,6 +914,20 @@ def web_downloader(url=None, folder_name=None):
         print(f"[!] HTTrack termino con error (codigo {rc}). El sitio no se descargo completamente.")
         return False
     print(f"\n[OK] Sitio descargado en: {output_path}")
+    files = []
+    try:
+        files = sorted(str(f.relative_to(output_path)) for f in output_path.rglob("*") if f.is_file())
+    except OSError:
+        pass
+    print(f"[+] Archivos descargados: {len(files)}")
+    for f in files[:50]:
+        print(f"    {f}")
+    if len(files) > 50:
+        print(f"    ... y {len(files) - 50} mas")
+    text = (f"Web Downloader (HTTrack)\nURL: {url}\nCarpeta: {output_path}\n"
+            f"Archivos descargados: {len(files)}\n\n" + "\n".join(files[:500]))
+    finish_text_report("httrack", folder_name, "Web Downloader (HTTrack)", url, text,
+                       want_pdf=want_pdf, txt_path=output_path)
     return True
 
 
@@ -870,7 +1038,7 @@ def _whatsapp_public_check(digits, timeout=10):
     return result
 
 
-def run_whatsapp(phone=None, check_web=True):
+def run_whatsapp(phone=None, check_web=True, want_pdf=None):
     """
     WhatsApp OSINT: datos verificables del numero (phonenumbers) y enlaces directos
     wa.me / api.whatsapp.com para verificar manualmente. No afirma que el numero
@@ -959,6 +1127,8 @@ def run_whatsapp(phone=None, check_web=True):
     ]
     path = save_text("whatsapp", f"{sanitize_filename(digits, 'telefono')}_{timestamp()}.txt", "\n".join(lines))
     print(f"[+] Reporte guardado en: {path}")
+    finish_text_report("whatsapp", path.stem, "WhatsApp OSINT", info["e164"], "\n".join(lines),
+                       want_pdf=want_pdf, txt_path=path)
     return {"info": info, "digitos": digits, "enlaces": links, "web": web, "archivo": str(path)}
 
 
@@ -1149,7 +1319,7 @@ def parse_telegram_page(html_text, username=""):
     }
 
 
-def run_telegram(username=None):
+def run_telegram(username=None, want_pdf=None):
     """
     Telegram OSINT: consulta la pagina publica https://t.me/<username> con la
     biblioteca estandar y guarda un reporte en results/telegram/.
@@ -1240,6 +1410,8 @@ def run_telegram(username=None):
     path = save_text("telegram", f"{sanitize_filename(name, 'telegram')}_{timestamp()}.txt", "\n".join(lines))
     data["archivo"] = str(path)
     print(f"[+] Reporte guardado en: {path}")
+    finish_text_report("telegram", path.stem, "Telegram OSINT", "@" + name, "\n".join(lines),
+                       want_pdf=want_pdf, txt_path=path)
     return data
 
 
@@ -1248,7 +1420,7 @@ def telegram_osint(user=None):
     return run_telegram(user) is not None
 
 
-def tiktok_osint(username=None):
+def tiktok_osint(username=None, want_pdf=None):
     if username is None:
         username = input("Usuario de TikTok (sin @): ")
     username = (username or "").strip().lstrip("@").strip()
@@ -1273,10 +1445,11 @@ def tiktok_osint(username=None):
     )
     path = save_text("tiktok", f"{sanitize_filename(username, 'tiktok')}_{timestamp()}.txt", content)
     print(f"[+] Nota guardada en: {path}")
+    finish_text_report("tiktok", path.stem, "TikTok OSINT", "@" + username, content, want_pdf=want_pdf, txt_path=path)
     return path
 
 
-def phone_lookup(phone, save=True):
+def phone_lookup(phone, save=True, want_pdf=None):
     """
     Info de telefono usando phonenumbers directamente (sin shell).
     Devuelve un dict con los datos, o None si el numero no es valido.
@@ -1342,6 +1515,8 @@ def phone_lookup(phone, save=True):
         path = save_text("phone", f"{sanitize_filename(info['e164'], 'telefono')}_{timestamp()}.txt", content)
         info["archivo"] = str(path)
         print(f"[+] Resultado guardado en: {path}")
+        finish_text_report("phone", path.stem, "Info de Telefono", info["e164"], content,
+                           want_pdf=want_pdf, txt_path=path)
     return info
 
 
@@ -1386,7 +1561,7 @@ def _note_added_plus(phone, number):
         print(f"[i] Sin '+': usando {number}")
 
 
-def run_phoneinfoga(phone=None):
+def run_phoneinfoga(phone=None, want_pdf=None):
     """Ejecuta 'phoneinfoga scan -n <numero>' y guarda la salida en results/phoneinfoga/."""
     if phone is None:
         phone = input("Telefono (ej. +12025550123 o 12025550123): ")
@@ -1416,7 +1591,9 @@ def run_phoneinfoga(phone=None):
     if result.returncode != 0:
         return report_result("phoneinfoga", result.returncode)
     path = save_text("phoneinfoga", f"{sanitize_filename(number, 'telefono')}_{timestamp()}.txt", output)
-    return report_result("phoneinfoga", 0, path)
+    ok = report_result("phoneinfoga", 0, path)
+    finish_text_report("phoneinfoga", path.stem, "PhoneInfoga", number, output, want_pdf=want_pdf, txt_path=path)
+    return ok
 
 
 # ---------------------------------------------------------------------------
@@ -1962,7 +2139,7 @@ def open_file_default(path):
 
 
 def export_sherlock_pdf(username, out_dir, started_at=None):
-    """Genera results/sherlock/<username>.pdf a partir del .txt de Sherlock y lo abre si se permite."""
+    """Genera cazador-resultados/sherlock_<username>_<fecha>.pdf a partir del .txt de Sherlock y lo abre si se permite."""
     out_dir = Path(out_dir)
     txt = find_sherlock_txt(out_dir, username, started_at)
     if txt is None:
@@ -1971,9 +2148,7 @@ def export_sherlock_pdf(username, out_dir, started_at=None):
     try:
         text = txt.read_text(encoding="utf-8", errors="replace")
         urls = parse_sherlock_output(text)
-        pdf_path = out_dir / f"{txt.stem}.pdf"
-        if out_dir.resolve() not in pdf_path.resolve().parents:
-            pdf_path = out_dir / f"{sanitize_filename(username, 'sherlock')}.pdf"
+        pdf_path = pdf_output_path("sherlock", txt.stem)
         write_results_pdf(pdf_path, username, urls)
     except (OSError, ValueError) as e:
         print(f"[!] No se pudo generar el reporte PDF: {e}")
@@ -2258,12 +2433,12 @@ def write_holehe_pdf(path, email, results, generated_at=None):
 
 
 def export_holehe_pdf(txt_path, email, open_pdf=True):
-    """Genera el PDF junto al .txt de Holehe y lo abre si se permite. Nunca lanza errores."""
+    """Genera el PDF de Holehe en cazador-resultados/ y lo abre si se permite. Nunca lanza errores."""
     try:
         txt_path = Path(txt_path)
         text = txt_path.read_text(encoding="utf-8", errors="replace")
         results = parse_holehe_output(text)
-        pdf_path = txt_path.with_name(txt_path.stem + ".pdf")
+        pdf_path = pdf_output_path("holehe", txt_path.stem)
         write_holehe_pdf(pdf_path, email, results)
     except Exception as e:  # el .txt ya esta guardado; el PDF nunca debe romper la ejecucion
         print(f"[!] No se pudo generar el PDF de Holehe: {e}. El archivo .txt se conserva.")
@@ -2719,7 +2894,7 @@ def write_user_scanner_pdf(path, target, mode, results, generated_at=None):
     return path
 
 
-def user_scanner_lookup(target, mode="email", open_pdf=True):
+def user_scanner_lookup(target, mode="email", open_pdf=True, want_pdf=None):
     """
     User Scanner: busca un correo (mode="email") o un usuario (mode="username").
     Guarda results/user_scanner/<objetivo>_<modo>_<fecha>.txt (+ .json crudo) y el PDF.
@@ -2749,6 +2924,7 @@ def user_scanner_lookup(target, mode="email", open_pdf=True):
     json_path = out_dir / f"{stem}.json"
     flag = "-e" if mode == "email" else "-u"
     cmd = [binary, flag, clean, "--all", "-v", "-f", "json", "-o", str(json_path)]
+    want = ask_want_pdf(want_pdf)
     print(f"\n[+] Ejecutando user-scanner ({'email' if mode == 'email' else 'usuario'}) para: {clean}", flush=True)
     print("[i] Puede tardar varios minutos. Los sitios 'loud' (que pueden avisar al objetivo) se omiten.", flush=True)
     try:
@@ -2799,8 +2975,12 @@ def user_scanner_lookup(target, mode="email", open_pdf=True):
     summary.append(", ".join(e["site"] for e in results["not_found"]) or "(ninguno)")
     txt_path.write_text(output.rstrip("\n") + "\n" + "\n".join(summary) + "\n", encoding="utf-8")
     ok = report_result("user-scanner", 0, txt_path)
+    if not want:
+        print("\n".join(summary))
+        pdf_skipped_note(txt_path)
+        return ok
     try:
-        pdf_path = txt_path.with_suffix(".pdf")
+        pdf_path = pdf_output_path("user-scanner", txt_path.stem)
         write_user_scanner_pdf(pdf_path, clean, mode, results)
     except Exception as e:
         print(f"[!] No se pudo generar el PDF de user-scanner: {e}. El archivo .txt se conserva.")
@@ -2954,7 +3134,7 @@ def write_ignorant_pdf(path, number, cc, national, results, generated_at=None):
     return path
 
 
-def ignorant_lookup(phone, open_pdf=True):
+def ignorant_lookup(phone, open_pdf=True, want_pdf=None):
     """Ignorant: revisa si un telefono esta usado en Amazon, Instagram y Snapchat."""
     parts = split_phone_for_ignorant(phone)
     if parts is None:
@@ -2964,6 +3144,7 @@ def ignorant_lookup(phone, open_pdf=True):
     if not binary:
         return False
     out_dir = ensure_results_dir("ignorant")
+    want = ask_want_pdf(want_pdf)
     print(f"\n[+] Ejecutando ignorant para: +{cc} {national}", flush=True)
     try:
         # Argumentos separados: codigo de pais y numero nacional, solo digitos (sin '+').
@@ -2987,8 +3168,11 @@ def ignorant_lookup(phone, open_pdf=True):
     txt_path.write_text(clean_output, encoding="utf-8")
     ok = report_result("ignorant", 0, txt_path)
     results = parse_ignorant_output(clean_output)
+    if not want:
+        pdf_skipped_note(txt_path)
+        return ok
     try:
-        pdf_path = txt_path.with_suffix(".pdf")
+        pdf_path = pdf_output_path("ignorant", txt_path.stem)
         write_ignorant_pdf(pdf_path, number, cc, national, results)
     except Exception as e:
         print(f"[!] No se pudo generar el PDF de ignorant: {e}. El archivo .txt se conserva.")
@@ -3272,16 +3456,17 @@ def _pivot_offer_search(candidates):
     return user_scanner_lookup(cand, mode="username")
 
 
-def email_pivot(email, open_pdf=True, interactive=False, gravatar_fetcher=None):
+def email_pivot(email, open_pdf=True, interactive=False, gravatar_fetcher=None, want_pdf=None):
     """
     Pivote correo -> usuario: candidatos desde la parte local, perfil publico de Gravatar,
-    enlaces directos a redes principales; guarda .txt y .pdf en results/pivot/.
+    enlaces directos a redes principales; guarda .txt en results/pivot/ y .pdf en cazador-resultados/.
     interactive=True ofrece encadenar con Sherlock/Maigret/user-scanner (solo menu).
     """
     clean = normalize_email_arg(email)
     if clean is None:
         print(f"[!] Correo no valido: '{_clean_text((email or '').strip(), 60)}'. Ejemplo: user@example.com")
         return False
+    want = ask_want_pdf(want_pdf)
     print(f"\n[+] Pivote correo -> usuario para: {clean}", flush=True)
     base_candidates = email_username_candidates(clean)
     print("[*] Consultando perfil publico de Gravatar...", flush=True)
@@ -3314,12 +3499,20 @@ def email_pivot(email, open_pdf=True, interactive=False, gravatar_fetcher=None):
     txt_path = save_text("pivot", f"{sanitize_filename(clean, 'email')}_{timestamp()}.txt",
                          _pivot_report_text(clean, candidates, gravatar))
     print(f"\n[+] Resultado guardado en: {txt_path}")
-    try:
-        pdf_path = txt_path.with_suffix(".pdf")
+    if not want:
+        if len(candidates) > 1:
+            for cand in candidates[1:]:
+                print(f"\n[+] Enlaces directos para '{cand}':")
+                for name, url in pivot_social_links(cand):
+                    print(f"    {name:<12} {url}")
+        pdf_skipped_note(txt_path)
+    else:
+      try:
+        pdf_path = pdf_output_path("pivot", txt_path.stem)
         write_pivot_pdf(pdf_path, clean, candidates, gravatar)
         print(f"[+] PDF guardado en: {pdf_path}")
         _pdf_open_after(pdf_path, open_pdf)
-    except Exception as e:
+      except Exception as e:
         print(f"[!] No se pudo generar el PDF del pivote: {e}. El archivo .txt se conserva.")
 
     if interactive:
@@ -4060,7 +4253,7 @@ def _image_missing_label(source_type, raw):
     return f"{source_type.capitalize()} {_clean_text(raw, 60)}"
 
 
-def _image_missing_report(source_type, raw, reason, open_pdf):
+def _image_missing_report(source_type, raw, reason, open_pdf, want_pdf=None):
     """Cuando no hay imagen publica (404), guarda igualmente un reporte con los enlaces de subida manual."""
     label = _image_missing_label(source_type, raw)
     meta = {
@@ -4079,19 +4272,23 @@ def _image_missing_report(source_type, raw, reason, open_pdf):
     try:
         txt_path = save_text("images", f"{stem}_{timestamp()}.txt", _image_report_text(meta, links, serp))
         print(f"[+] Reporte guardado en: {txt_path}")
-        pdf_path = txt_path.with_suffix(".pdf")
-        write_image_pdf(pdf_path, meta, links, serp)
-        print(f"[+] PDF guardado en: {pdf_path}")
-        _pdf_open_after(pdf_path, open_pdf)
+        if ask_want_pdf(want_pdf):
+            pdf_path = pdf_output_path("images", txt_path.stem)
+            write_image_pdf(pdf_path, meta, links, serp)
+            print(f"[+] PDF guardado en: {pdf_path}")
+            _pdf_open_after(pdf_path, open_pdf)
+        else:
+            print(_image_report_text(meta, links, serp))
+            pdf_skipped_note(txt_path)
     except Exception as e:
         print(f"[!] No se pudo guardar el reporte: {e}")
 
 
-def image_recon(source, source_type="auto", open_pdf=True, serpapi_requester=None):
+def image_recon(source, source_type="auto", open_pdf=True, serpapi_requester=None, want_pdf=None):
     """
     Descarga una foto de perfil publica (Telegram og:image, Gravatar, GitHub, URL directa) o usa un
     archivo local, la guarda en results/images/ y genera enlaces de busqueda inversa (Google Lens,
-    Yandex, Bing, TinEye) en .txt y .pdf. Con SERPAPI_API_KEY consulta Google Lens via SerpApi.
+    Yandex, Bing, TinEye) en .txt (results/images/) y .pdf (cazador-resultados/). Con SERPAPI_API_KEY consulta Google Lens via SerpApi.
     Devuelve el dict de metadatos, o None si falla.
     """
     import hashlib
@@ -4118,13 +4315,14 @@ def image_recon(source, source_type="auto", open_pdf=True, serpapi_requester=Non
     if note:
         print(note)
 
+    want = ask_want_pdf(want_pdf)
     print(f"\n[+] Imagen de perfil ({source_type})...", flush=True)
     try:
         got = _IMAGE_HANDLERS[source_type](raw)
     except ImageReconError as e:
         print(f"[!] {e}")
         if "404" in str(e):
-            _image_missing_report(source_type, raw, str(e), open_pdf)
+            _image_missing_report(source_type, raw, str(e), open_pdf, want_pdf=want)
         return None
     except OSError as e:
         print(f"[!] Error de archivo o red: {_clean_text(str(e), 120)}")
@@ -4190,8 +4388,14 @@ def image_recon(source, source_type="auto", open_pdf=True, serpapi_requester=Non
     base = f"{stem}_{ts}"
     txt_path = save_text("images", f"{base}.txt", _image_report_text(meta, links, serp))
     print(f"\n[+] Reporte guardado en: {txt_path}")
+    if not want:
+        pdf_skipped_note(txt_path)
+        meta["txt"] = str(txt_path)
+        meta["links"] = links
+        meta["serpapi"] = serp
+        return meta
     try:
-        pdf_path = txt_path.with_suffix(".pdf")
+        pdf_path = pdf_output_path("images", txt_path.stem)
         write_image_pdf(pdf_path, meta, links, serp)
         print(f"[+] PDF guardado en: {pdf_path}")
         _pdf_open_after(pdf_path, open_pdf)
@@ -4652,7 +4856,7 @@ def write_whois_pdf(path, rep):
     return path
 
 
-def whois_lookup(domain, open_pdf=True, rdap_fetcher=None, resolver=None):
+def whois_lookup(domain, open_pdf=True, rdap_fetcher=None, resolver=None, want_pdf=None):
     """
     WHOIS de un dominio con el binario 'whois' y respaldo RDAP por HTTPS (stdlib) si whois
     falta o falla (p. ej. puerto 43 bloqueado). Incluye resolucion DNS. Guarda .txt, .json
@@ -4662,6 +4866,7 @@ def whois_lookup(domain, open_pdf=True, rdap_fetcher=None, resolver=None):
     if not dom:
         print(f"[!] Dominio no valido: '{_clean_text(str(domain or ''), 80)}'. Ejemplo: example.com")
         return None
+    want = ask_want_pdf(want_pdf)
     print(f"\n[+] WHOIS / Reconocimiento de dominio: {dom}", flush=True)
     notes = []
     ips = (resolver or resolve_host_ips)(dom)
@@ -4718,9 +4923,16 @@ def whois_lookup(domain, open_pdf=True, rdap_fetcher=None, resolver=None):
     if rdap_data is not None:
         json_path = _save_json("whois", f"{base}.json", rdap_data)
         print(f"[+] RDAP JSON guardado en: {json_path}")
-    pdf_path = _write_pdf_safely(txt_path.with_suffix(".pdf"), write_whois_pdf, rep, label="WHOIS")
-    if pdf_path:
-        _pdf_open_after(pdf_path, open_pdf)
+    pdf_path = None
+    if want:
+        pdf_path = _write_pdf_safely(pdf_output_path("whois", txt_path.stem), write_whois_pdf, rep, label="WHOIS")
+        if pdf_path:
+            _pdf_open_after(pdf_path, open_pdf)
+    else:
+        if whois_text:
+            print("\nSalida WHOIS completa:")
+            print(whois_text.rstrip())
+        pdf_skipped_note(txt_path)
     rep["txt"] = str(txt_path)
     rep["pdf"] = str(pdf_path) if pdf_path else None
     return rep if (whois_text or rdap_data is not None or ips) else None
@@ -5014,7 +5226,7 @@ def write_exif_pdf(path, rep):
     return path
 
 
-def exif_lookup(file_path, clean=False, interactive=False, open_pdf=True):
+def exif_lookup(file_path, clean=False, interactive=False, open_pdf=True, want_pdf=None):
     """
     Lee metadatos de un archivo local con exiftool, resalta los campos sensibles (GPS, camara,
     autor, fechas...) y guarda .txt + PDF en results/exif/. Con clean (o si el usuario responde
@@ -5027,6 +5239,7 @@ def exif_lookup(file_path, clean=False, interactive=False, open_pdf=True):
     binary = ensure_system_tool("exiftool")
     if not binary:
         return None
+    want = ask_want_pdf(want_pdf)
     print(f"\n[+] ExifTool - metadatos de: {path}", flush=True)
     meta, err = run_exiftool(binary, path)
     if meta is None:
@@ -5071,9 +5284,20 @@ def exif_lookup(file_path, clean=False, interactive=False, open_pdf=True):
     base = f"{sanitize_filename(path.name, 'archivo')}_{timestamp()}"
     txt_path = save_text("exif", f"{base}.txt", _exif_report_text(rep))
     print(f"[+] Reporte guardado en: {txt_path}")
-    pdf_path = _write_pdf_safely(txt_path.with_suffix(".pdf"), write_exif_pdf, rep, label="ExifTool")
-    if pdf_path:
-        _pdf_open_after(pdf_path, open_pdf)
+    pdf_path = None
+    if want:
+        pdf_path = _write_pdf_safely(pdf_output_path("exif", txt_path.stem), write_exif_pdf, rep, label="ExifTool")
+        if pdf_path:
+            _pdf_open_after(pdf_path, open_pdf)
+    else:
+        print(f"\nTodos los metadatos ({len(meta)}):")
+        for k in sorted(meta, key=str):
+            v = meta[k]
+            if isinstance(v, (dict, list)):
+                import json
+                v = json.dumps(v, ensure_ascii=False)
+            print(f"    {k}: {_clean_text(str(v), 300)}")
+        pdf_skipped_note(txt_path)
     rep["txt"] = str(txt_path)
     rep["pdf"] = str(pdf_path) if pdf_path else None
     return rep
@@ -5262,7 +5486,7 @@ def write_harvester_pdf(path, rep):
     return path
 
 
-def harvester_lookup(domain, sources=None, open_pdf=True, runner=None):
+def harvester_lookup(domain, sources=None, open_pdf=True, runner=None, want_pdf=None):
     """
     Ejecuta theHarvester sobre un dominio con fuentes publicas sin clave, guarda la salida
     (.txt, y .json/.xml si theHarvester los genera) y un PDF en results/harvester/.
@@ -5281,6 +5505,7 @@ def harvester_lookup(domain, sources=None, open_pdf=True, runner=None):
     binary = ensure_system_tool("theharvester", HARVESTER_NAMES, allow_pip_git=HARVESTER_GIT)
     if not binary:
         return None
+    want = ask_want_pdf(want_pdf)
     print(f"\n[+] theHarvester - OSINT de dominio: {dom}", flush=True)
     print(f"[*] Fuentes: {src}", flush=True)
     folder = ensure_results_dir("harvester")
@@ -5320,9 +5545,19 @@ def harvester_lookup(domain, sources=None, open_pdf=True, runner=None):
         p = Path(str(base) + ext)
         if p.is_file():
             print(f"[+] Archivo {ext} de theHarvester: {p}")
-    pdf_path = _write_pdf_safely(Path(str(base) + ".pdf"), write_harvester_pdf, rep, label="theHarvester")
-    if pdf_path:
-        _pdf_open_after(pdf_path, open_pdf)
+    pdf_path = None
+    if want:
+        pdf_path = _write_pdf_safely(pdf_output_path("harvester", base.name), write_harvester_pdf, rep, label="theHarvester")
+        if pdf_path:
+            _pdf_open_after(pdf_path, open_pdf)
+    else:
+        for key, label in (("emails", "Emails"), ("hosts", "Hosts / subdominios"), ("ips", "IPs"),
+                           ("asns", "ASNs"), ("urls", "URLs")):
+            if len(results[key]) > 15:
+                print(f"\n[+] {label} (lista completa, {len(results[key])}):")
+                for v in results[key]:
+                    print(f"    {v}")
+        pdf_skipped_note(txt_path)
     rep["txt"] = str(txt_path)
     rep["pdf"] = str(pdf_path) if pdf_path else None
     return rep if not err else None
@@ -5544,7 +5779,7 @@ def write_ip_pdf(path, rep):
     return path
 
 
-def ip_lookup(value, open_pdf=True, fetcher=None, resolver=None, rdns=None):
+def ip_lookup(value, open_pdf=True, fetcher=None, resolver=None, rdns=None, want_pdf=None):
     """
     Geolocalizacion aproximada de una IP o dominio. Las IPs privadas/locales/reservadas se
     informan localmente sin enviarlas a servicios externos. Guarda .txt, .json y PDF en results/ip/.
@@ -5553,6 +5788,7 @@ def ip_lookup(value, open_pdf=True, fetcher=None, resolver=None, rdns=None):
     if target is None:
         print(f"[!] {reason}")
         return None
+    want = ask_want_pdf(want_pdf)
     print(f"\n[+] IP Geolocation / Recon: {target}", flush=True)
     if dom:
         print(f"[+] {dom} resuelve a: {', '.join(ips)}")
@@ -5576,9 +5812,13 @@ def ip_lookup(value, open_pdf=True, fetcher=None, resolver=None, rdns=None):
     print(f"[+] Reporte guardado en: {txt_path}")
     _save_json("ip", f"{base}.json", {k: v for k, v in rep.items()})
     print(f"[+] JSON guardado en: {txt_path.with_suffix('.json')}")
-    pdf_path = _write_pdf_safely(txt_path.with_suffix(".pdf"), write_ip_pdf, rep, label="IP")
-    if pdf_path:
-        _pdf_open_after(pdf_path, open_pdf)
+    pdf_path = None
+    if want:
+        pdf_path = _write_pdf_safely(pdf_output_path("ip", txt_path.stem), write_ip_pdf, rep, label="IP")
+        if pdf_path:
+            _pdf_open_after(pdf_path, open_pdf)
+    else:
+        pdf_skipped_note(txt_path)
     rep["txt"] = str(txt_path)
     rep["pdf"] = str(pdf_path) if pdf_path else None
     return rep
@@ -5632,6 +5872,11 @@ def build_parser():
                         help="IP Geolocation: ubicacion aproximada, ISP/ASN y DNS inverso de una IP o dominio (PDF)")
     parser.add_argument("--no-anim", action="store_true",
                         help="no muestra la animacion de inicio del menu interactivo")
+    pdf_group = parser.add_mutually_exclusive_group()
+    pdf_group.add_argument("--pdf", dest="pdf", action="store_true", default=None,
+                           help="genera el reporte PDF sin preguntar (en cazador-resultados/)")
+    pdf_group.add_argument("--no-pdf", dest="pdf", action="store_false",
+                           help="no genera PDF ni pregunta; muestra los resultados en pantalla")
     parser.add_argument("--no-open", action="store_true",
                         help="no abre automaticamente el reporte PDF al terminar")
     parser.add_argument("--anim", action="store_true",
@@ -5651,6 +5896,8 @@ def main(argv=None):
     AUTO_INSTALL = not args.no_auto_install
     global AUTO_OPEN
     AUTO_OPEN = not args.no_open
+    global PDF_CHOICE
+    PDF_CHOICE = args.pdf
     try:
         if args.anim:
             play_hunter_animation()

@@ -104,6 +104,8 @@ python cazadorrecon.py --version
 python cazadorrecon.py --help
 python cazadorrecon.py --no-auto-install   # no instala herramientas faltantes automaticamente
 python cazadorrecon.py --no-open           # no abre automaticamente el reporte PDF
+python cazadorrecon.py --ip 8.8.8.8 --pdf  # genera el PDF sin preguntar
+python cazadorrecon.py --ip 8.8.8.8 --no-pdf  # no genera PDF; muestra los resultados en pantalla
 ```
 
 En el menu interactivo, `Ctrl+C` o el fin de la entrada (EOF) cierran el programa limpiamente.
@@ -112,23 +114,23 @@ En el menu interactivo, `Ctrl+C` o el fin de la entrada (EOF) cierran el program
 
 | Opcion | Herramienta | Estado | Resultados |
 |---|---|---|---|
-| 1 | Sherlock | Se instala solo si falta (`sherlock`) | `results/sherlock/<username>.txt` y reporte `<username>.pdf` |
-| 2 | Maigret | Se instala solo si falta (`maigret`) | `results/maigret/` |
-| 3 | Holehe (email) | Se instala solo si falta (`holehe`) | `results/holehe/<email>_<fecha>.txt` y reporte `<email>_<fecha>.pdf` |
-| 4 | WhatsApp OSINT | Implementado (`phonenumbers` + enlaces `wa.me`; no confirma si el numero tiene cuenta) | `results/whatsapp/` |
-| 5 | Telegram OSINT | Implementado (perfil publico `t.me/<usuario>`, solo biblioteca estandar) | `results/telegram/` |
-| 6 | TikTok OSINT | Genera y guarda la URL del perfil | `results/tiktok/` |
-| 7 | Web Downloader (HTTrack) | Se instala solo si falta (`httrack`) | `results/websites/` |
-| 8 | Info de Telefono | Integrado (`phonenumbers`, se instala solo si falta) | `results/phone/` |
-| 9 | PhoneInfoga | Se instala solo si falta (descarga a `bin/`) | `results/phoneinfoga/` |
-| 10 | User Scanner (Email / Usuario) | Se instala solo si falta (`user-scanner`) | `results/user_scanner/<objetivo>_<email\|username>_<fecha>.txt`, `.json` y reporte `.pdf` |
-| 11 | Ignorant (Telefono en IG/Snap/Amazon) | Se instala solo si falta (`ignorant`, `phonenumbers`) | `results/ignorant/<digitos>_<fecha>.txt` y reporte `.pdf` |
-| 12 | Pivote Correo -> Usuario (+ Gravatar) | Integrado (solo biblioteca estandar) | `results/pivot/<email>_<fecha>.txt` y reporte `.pdf` |
-| 13 | Imagen de Perfil + Busqueda Inversa | Integrado (solo biblioteca estandar; SerpApi opcional con `SERPAPI_API_KEY`) | `results/images/<fuente>_<fecha>.<ext>`, `.txt` y reporte `.pdf` |
-| 14 | WHOIS / Reconocimiento de Dominio | `whois` se instala solo si falta; respaldo RDAP por HTTPS sin instalar nada | `results/whois/<dominio>_<fecha>.txt`, `.json` (si se uso RDAP) y reporte `.pdf` |
-| 15 | ExifTool (Metadatos de Archivos / Fotos) | `exiftool` se instala solo si falta; `--clean` usa `mat2` | `results/exif/<archivo>_<fecha>.txt` y reporte `.pdf` |
-| 16 | theHarvester (OSINT de Dominio) | Se instala solo si falta (`theharvester` de apt en Kali o desde GitHub) | `results/harvester/<dominio_con_guiones_bajos>_<fecha>.txt`, `.json`, `.xml` y reporte `.pdf` |
-| 17 | IP Geolocation / Recon | Integrado (solo biblioteca estandar; ipwho.is / ipinfo.io sin clave) | `results/ip/<ip_o_dominio>_<fecha>.txt`, `.json` y reporte `.pdf` |
+| 1 | Sherlock | Se instala solo si falta (`sherlock`) | `results/sherlock/<username>.txt` | PDF opcional: `cazador-resultados/` |
+| 2 | Maigret | Se instala solo si falta (`maigret`) | `results/maigret/` | PDF opcional: `cazador-resultados/` |
+| 3 | Holehe (email) | Se instala solo si falta (`holehe`) | `results/holehe/<email>_<fecha>.txt` | PDF opcional: `cazador-resultados/` |
+| 4 | WhatsApp OSINT | Implementado (`phonenumbers` + enlaces `wa.me`; no confirma si el numero tiene cuenta) | `results/whatsapp/` | PDF opcional: `cazador-resultados/` |
+| 5 | Telegram OSINT | Implementado (perfil publico `t.me/<usuario>`, solo biblioteca estandar) | `results/telegram/` | PDF opcional: `cazador-resultados/` |
+| 6 | TikTok OSINT | Genera y guarda la URL del perfil | `results/tiktok/` | PDF opcional: `cazador-resultados/` |
+| 7 | Web Downloader (HTTrack) | Se instala solo si falta (`httrack`) | `results/websites/` | PDF opcional: `cazador-resultados/` |
+| 8 | Info de Telefono | Integrado (`phonenumbers`, se instala solo si falta) | `results/phone/` | PDF opcional: `cazador-resultados/` |
+| 9 | PhoneInfoga | Se instala solo si falta (descarga a `bin/`) | `results/phoneinfoga/` | PDF opcional: `cazador-resultados/` |
+| 10 | User Scanner (Email / Usuario) | Se instala solo si falta (`user-scanner`) | `results/user_scanner/<objetivo>_<email\|username>_<fecha>.txt`, `.json` | PDF opcional: `cazador-resultados/` |
+| 11 | Ignorant (Telefono en IG/Snap/Amazon) | Se instala solo si falta (`ignorant`, `phonenumbers`) | `results/ignorant/<digitos>_<fecha>.txt` | PDF opcional: `cazador-resultados/` |
+| 12 | Pivote Correo -> Usuario (+ Gravatar) | Integrado (solo biblioteca estandar) | `results/pivot/<email>_<fecha>.txt` | PDF opcional: `cazador-resultados/` |
+| 13 | Imagen de Perfil + Busqueda Inversa | Integrado (solo biblioteca estandar; SerpApi opcional con `SERPAPI_API_KEY`) | `results/images/<fuente>_<fecha>.<ext>`, `.txt` | PDF opcional: `cazador-resultados/` |
+| 14 | WHOIS / Reconocimiento de Dominio | `whois` se instala solo si falta; respaldo RDAP por HTTPS sin instalar nada | `results/whois/<dominio>_<fecha>.txt`, `.json` (si se uso RDAP) | PDF opcional: `cazador-resultados/` |
+| 15 | ExifTool (Metadatos de Archivos / Fotos) | `exiftool` se instala solo si falta; `--clean` usa `mat2` | `results/exif/<archivo>_<fecha>.txt` | PDF opcional: `cazador-resultados/` |
+| 16 | theHarvester (OSINT de Dominio) | Se instala solo si falta (`theharvester` de apt en Kali o desde GitHub) | `results/harvester/<dominio_con_guiones_bajos>_<fecha>.txt`, `.json`, `.xml` | PDF opcional: `cazador-resultados/` |
+| 17 | IP Geolocation / Recon | Integrado (solo biblioteca estandar; ipwho.is / ipinfo.io sin clave) | `results/ip/<ip_o_dominio>_<fecha>.txt`, `.json` | PDF opcional: `cazador-resultados/` |
 | 18 | Salir | - | - |
 
 > Nota: en v21.0 se agrego Holehe como opcion 3, por lo que las opciones 3-8 anteriores se desplazaron un lugar. Despues se agrego PhoneInfoga como opcion 9 y Salir paso a 10. Luego se agregaron User Scanner (10), Ignorant (11) y Pivote Correo -> Usuario (12), y Salir paso a 13. Despues se agrego Imagen de Perfil + Busqueda Inversa (13) y Salir paso a 14; las opciones 1-12 no cambiaron. Luego se agregaron WHOIS (14), ExifTool (15), theHarvester (16) e IP Geolocation (17), y Salir paso a 18; las opciones 1-13 no cambiaron.
@@ -176,7 +178,7 @@ Valida el numero con `phonenumbers` (se instala solo si falta) y muestra E.164, 
 
 ## Reporte PDF de Sherlock (opcion 1)
 
-Cuando Sherlock termina correctamente, CazadorRecon lee `results/sherlock/<username>.txt`, genera `results/sherlock/<username>.pdf` junto a el y muestra `[OK] Reporte PDF guardado en: <ruta>`. El PDF se crea solo con la biblioteca estandar de Python (PDF 1.4, sin reportlab ni fpdf), asi que funciona en Termux y Kali NetHunter sin instalar nada extra.
+Cuando Sherlock termina correctamente, CazadorRecon lee `results/sherlock/<username>.txt`, genera `cazador-resultados/sherlock_<username>_<fecha>.pdf` y muestra `[OK] Reporte PDF guardado en: <ruta>`. El PDF se crea solo con la biblioteca estandar de Python (PDF 1.4, sin reportlab ni fpdf), asi que funciona en Termux y Kali NetHunter sin instalar nada extra.
 
 - Encabezado: `CazadorRecon v21.0 - Reporte Sherlock`, username, fecha y hora, y total de sitios encontrados.
 - Cada URL encontrada aparece en su propia linea (las muy largas se parten) como enlace clicable. La linea final de resumen de Sherlock (`Total Websites Username Detected On : N`) no se cuenta.
@@ -189,7 +191,7 @@ Apertura automatica: solo si la salida es una terminal interactiva y no se uso `
 
 ## Reporte PDF de Holehe (opcion 3)
 
-Cuando Holehe termina correctamente, CazadorRecon guarda su salida en `results/holehe/<email>_<fecha>.txt` (igual que antes), genera `results/holehe/<email>_<fecha>.pdf` junto a el y muestra `[+] PDF guardado en: <ruta>`. Usa el mismo generador PDF 1.4 sin dependencias que Sherlock.
+Cuando Holehe termina correctamente, CazadorRecon guarda su salida en `results/holehe/<email>_<fecha>.txt` (igual que antes), genera `cazador-resultados/holehe_<email>_<fecha>.pdf` y muestra `[+] PDF guardado en: <ruta>`. Usa el mismo generador PDF 1.4 sin dependencias que Sherlock.
 
 - Encabezado: `CazadorRecon v21.0 - Reporte Holehe`, email, fecha y hora, y conteos: encontradas `[+]`, no encontradas `[-]`, limite o error `[x]` y total de sitios revisados.
 - Primero aparecen los **sitios encontrados `[+]`** (con los datos de recuperacion que muestre Holehe), luego los de limite o error `[x]` si hay alguno, y al final los no encontrados `[-]` en una lista compacta de varias columnas.
@@ -204,7 +206,7 @@ Cuando Holehe termina correctamente, CazadorRecon guarda su salida en `results/h
 
 - Se ejecuta como `user-scanner -e <correo>` o `-u <usuario>` con `--all -v -f json -o <archivo>.json`, con la entrada estandar cerrada para que la comprobacion de actualizaciones no pida respuesta. Los correos y usuarios se validan antes (se rechazan espacios, opciones y caracteres de shell).
 - Los sitios "loud", que pueden avisar al objetivo (por ejemplo con un correo de restablecimiento), se omiten automaticamente porque la entrada no es interactiva; aparecen como `Skipped`.
-- Guarda `results/user_scanner/<objetivo>_<modo>_<fecha>.txt` (salida + resumen), el `.json` original y el reporte `.pdf` al lado. El PDF muestra conteos, primero los encontrados con sus datos y enlaces, luego errores/limites/omitidos con el motivo, y al final los no encontrados en columnas. Si el JSON falta, se analiza la salida de pantalla.
+- Guarda `results/user_scanner/<objetivo>_<modo>_<fecha>.txt` (salida + resumen), y el `.json` original; el reporte `.pdf` se guarda en `cazador-resultados/`. El PDF muestra conteos, primero los encontrados con sus datos y enlaces, luego errores/limites/omitidos con el motivo, y al final los no encontrados en columnas. Si el JSON falta, se analiza la salida de pantalla.
 - Muestra `[+] PDF guardado en: ...` y lo abre con las mismas reglas que Sherlock/Holehe (`--no-open`, `CAZADOR_NO_OPEN`, solo terminal interactiva).
 - Limitaciones: user-scanner 1.5.2.7 requiere `httpx<0.29`, por lo que pip puede bajar `httpx` 0.29 a 0.28.1 (en las pruebas `pip check` no reporto conflictos). Muchos sitios responden 403 o bloquean sin proxies y quedan como error (resultado desconocido). Un "encontrado" no garantiza que la cuenta sea de la misma persona; en modo correo algunos sitios pueden dar falsos positivos.
 
@@ -213,7 +215,7 @@ Cuando Holehe termina correctamente, CazadorRecon guarda su salida en `results/h
 [ignorant](https://github.com/megadose/ignorant) revisa si un telefono esta usado en **Amazon, Instagram y Snapchat**.
 
 - Acepta el numero con o sin `+` (se agrega solo, igual que en Info de Telefono). Con `phonenumbers` se separa en codigo de pais y numero nacional, y se llama `ignorant --no-color --no-clear <codigo> <nacional>` con solo digitos (con `+1` ignorant mostraria `++1` y Snapchat no reconoceria el codigo).
-- Guarda `results/ignorant/<digitos>_<fecha>.txt` y el reporte `.pdf` con el estado de cada sitio: Encontrado `[+]`, No usado `[-]`, Limite o error `[x]`.
+- Guarda `results/ignorant/<digitos>_<fecha>.txt` y el reporte `.pdf` en `cazador-resultados/` con el estado de cada sitio: Encontrado `[+]`, No usado `[-]`, Limite o error `[x]`.
 - Limitaciones: Instagram y Snapchat suelen limitar las consultas sin proxies; `[x]` significa resultado desconocido. ignorant 1.2 comprueba su version en PyPI al iniciar y, si hay una nueva, intenta actualizarse solo con pip. Solo revisa 3 sitios.
 
 ## Pivote Correo -> Usuario (opcion 12, `--pivot`)
@@ -222,7 +224,7 @@ No necesita instalar nada (solo biblioteca estandar).
 
 - Valida el correo y genera usuarios candidatos desde la parte local: la parte local sin el alias `+etiqueta`, sin separadores (`john.doe` -> `johndoe`, `john_doe`) y sin digitos finales (`maria.lopez1993` -> `maria.lopez`, `marialopez`). Se eliminan duplicados, se descartan los de menos de 3 caracteres y se muestran como maximo 8.
 - Consulta el perfil **publico** de Gravatar (`https://en.gravatar.com/<sha256>.json`, hash SHA-256 del correo en minusculas). Si existe, muestra nombre, usuario preferido, perfil, descripcion, foto (solo la URL) y cuentas enlazadas; el usuario preferido y los usuarios de esas cuentas se agregan a los candidatos. Un 404 (sin perfil publico) o un error de red se informan sin fallar. Gravatar puede devolver un perfil generado con nombre tipo `g2-<hash>`; ese nombre se muestra pero no se usa como candidato.
-- Genera enlaces directos a Instagram, Facebook, TikTok, X, GitHub y Telegram para cada candidato y guarda `results/pivot/<email>_<fecha>.txt` y `.pdf` (enlaces clicables, apertura automatica con las mismas reglas).
+- Genera enlaces directos a Instagram, Facebook, TikTok, X, GitHub y Telegram para cada candidato y guarda `results/pivot/<email>_<fecha>.txt` y el `.pdf` en `cazador-resultados/` (enlaces clicables, apertura automatica con las mismas reglas).
 - En el menu, al terminar ofrece buscar un candidato con Sherlock, Maigret o User Scanner (usuario); Enter omite. Con `--pivot` no pregunta.
 - Los candidatos son hipotesis: verifica cada perfil antes de atribuirlo a una persona.
 
@@ -233,7 +235,7 @@ No necesita instalar nada (solo biblioteca estandar: `urllib`, `hashlib`, `json`
 - **Fuentes:** foto publica de Telegram (`og:image` de `t.me/<usuario>`; si solo hay el logo generico se informa), avatar de Gravatar (`https://www.gravatar.com/avatar/<sha256>?s=512&d=404`; un 404 se informa sin fallar), avatar de GitHub (`https://api.github.com/users/<usuario>` -> `avatar_url`), una URL directa de imagen `http(s)` o un **archivo local** (por ejemplo una foto guardada a mano desde WhatsApp; el original no se modifica).
 - **Deteccion automatica (`--image-type auto`):** archivo existente -> `file`; URL `t.me` -> `telegram`; URL de perfil `github.com/<usuario>` -> `github`; otra URL -> `url`; correo -> `gravatar`; `@usuario` -> `telegram`; un usuario sin prefijo se toma como Telegram (usa `--image-type github` o el prefijo `github:` / `tg:`). Prefijos aceptados: `github:`, `gh:`, `tg:`, `telegram:`, `gravatar:`, `file:`, `url:`. En el menu se elige el tipo: 1 Telegram, 2 Gravatar (email), 3 GitHub, 4 URL directa, 5 Archivo local (Enter = automatico).
 - **Seguridad:** solo `http`/`https` (se rechaza `file://` y otros esquemas), se bloquean `localhost`, IPs loopback, privadas, link-local y reservadas, tambien tras resolver el DNS y en cada redireccion; limite de 10 MB; se comprueba que el contenido sea JPEG, PNG, GIF o WebP por sus bytes magicos; nombres de archivo saneados.
-- **Guardado:** `results/images/telegram_<usuario>_<fecha>.<ext>`, `gravatar_<hash12>_<fecha>.<ext>`, `github_<usuario>_<fecha>.<ext>`, `url_<hash12>_<fecha>.<ext>`, junto con el reporte `<nombre>_<fecha>.txt` y `.pdf`. Se registran tipo y etiqueta de fuente, URL publica, ruta, tamano, formato, dimensiones y SHA-256.
+- **Guardado:** `results/images/telegram_<usuario>_<fecha>.<ext>`, `gravatar_<hash12>_<fecha>.<ext>`, `github_<usuario>_<fecha>.<ext>`, `url_<hash12>_<fecha>.<ext>`, junto con el reporte `<nombre>_<fecha>.txt`; el `.pdf` se guarda en `cazador-resultados/`. Se registran tipo y etiqueta de fuente, URL publica, ruta, tamano, formato, dimensiones y SHA-256.
 - **Busqueda inversa:** si hay URL publica se generan enlaces por URL para Google Lens, Yandex Images, Bing Visual Search y TinEye; siempre se incluyen los enlaces de subida manual (utiles para archivos locales). El PDF tiene todos los enlaces clicables y se abre solo con las mismas reglas que Sherlock (`--no-open`, `CAZADOR_NO_OPEN`, solo si la salida es terminal).
 - **SerpApi (opcional):** si defines `SERPAPI_API_KEY`, se consulta Google Lens via SerpApi: con URL publica `GET https://serpapi.com/search.json?engine=google_lens&url=...`; con archivo local se sube primero con `POST https://serpapi.com/image` (multipart, campo `image` y `api_key` como campo del formulario; maximo 500 KB; JPG, PNG o WebP) y luego se busca con `image_id`. Se muestran hasta 25 coincidencias exactas y visuales. Sin clave se omite con un aviso. La clave nunca se imprime ni se guarda en los reportes (se redacta de cualquier error).
 - **Limites:** ningun buscador gratuito garantiza un porcentaje fijo de acierto. Google Lens evita identificar por rostro a personas particulares; Yandex suele ser el mas fuerte para rostros y escenas; TinEye encuentra copias exactas y la aparicion mas antigua. PimEyes y FaceCheck.ID son servicios de pago solo web. WhatsApp no expone fotos de perfil publicamente sin sesion.
@@ -251,7 +253,7 @@ python cazadorrecon.py --image user@example.com --image-type gravatar --no-open
 - Usa el binario `whois` si esta instalado. Si falta, se instala solo (`pkg install whois` en Termux, `sudo apt install whois` en Debian/Kali), salvo con `--no-auto-install`.
 - Si `whois` no esta disponible o falla (por ejemplo si la red bloquea el puerto 43), consulta **RDAP por HTTPS** con la biblioteca estandar (`https://rdap.org/domain/<dominio>`, solo redirecciones HTTPS, tiempo y tamano limitados) y guarda tambien el JSON.
 - Muestra las IPs resueltas por DNS (`socket.getaddrinfo`), registrador, fechas, servidores de nombres y estado.
-- Guarda `.txt` y un PDF con enlaces clicables al sitio y a RDAP en `results/whois/`. El PDF se abre solo con las mismas reglas que Sherlock (`--no-open`, `CAZADOR_NO_OPEN`, solo si la salida es terminal).
+- Guarda `.txt` y un PDF con enlaces clicables al sitio y a RDAP en `cazador-resultados/`. El PDF se abre solo con las mismas reglas que Sherlock (`--no-open`, `CAZADOR_NO_OPEN`, solo si la salida es terminal).
 
 ## ExifTool - Metadatos de Archivos / Fotos (opcion 15, `--exif`, `--clean`)
 
@@ -259,7 +261,7 @@ python cazadorrecon.py --image user@example.com --image-type gravatar --no-open
 - Si falta `exiftool`, se instala solo: `pkg install exiftool` (Termux) o `sudo apt install libimage-exiftool-perl` (Debian/Kali).
 - Resalta los campos sensibles para la privacidad: GPS (con enlace a OpenStreetMap solo si hay latitud/longitud validas), marca y modelo de camara, software, autor, fechas, dimensiones, tipo MIME y tamano.
 - Limpieza opcional: en el menu pregunta `Crear una copia SIN metadatos con mat2? ... [s/N]`; por CLI usa `--clean`. Usa `mat2` (`pkg install mat2` / `sudo apt install mat2`) y **nunca modifica ni borra el original**: mat2 crea `<nombre>.cleaned.<ext>` junto al archivo. Si esa copia ya existe, no se sobrescribe.
-- Guarda `.txt` y PDF en `results/exif/`.
+- Guarda `.txt` en `results/exif/` y el PDF en `cazador-resultados/`.
 
 ## theHarvester - OSINT de Dominio (opcion 16, `--harvester`, `--harvester-sources`)
 
@@ -268,7 +270,7 @@ python cazadorrecon.py --image user@example.com --image-type gravatar --no-open
 - Si falta, se instala solo: `theharvester` con apt en Kali. En Debian/Termux no hay paquete, asi que se instala con pip desde GitHub en la version 4.11.1 (`pip install 'git+https://github.com/laramies/theHarvester.git@4.11.1'`), porque la rama principal actual exige Python >= 3.14 y el paquete de PyPI es un 0.0.1 vacio. Requiere `git`.
 - Fuentes por defecto, rapidas y sin clave de API: `crtsh,certspotter,hackertarget,rapiddns,duckduckgo` (compatibles con theHarvester 4.x; `anubis` ya no aparece en esa version). Cambia las fuentes con `--harvester-sources` o en el menu.
 - Se ejecuta sin shell, con tiempo limite de 300 s. Lee el JSON/XML que genera theHarvester y su salida de texto: emails, hosts/subdominios, IPs, ASNs y URLs.
-- Guarda `.txt`, `.json`/`.xml` y un PDF con conteos y hosts clicables en `results/harvester/`. theHarvester recorta el nombre en el ultimo punto, por eso los archivos usan `example_com_<fecha>`.
+- Guarda `.txt`, `.json`/`.xml` y un PDF con conteos y hosts clicables en `cazador-resultados/`. theHarvester recorta el nombre en el ultimo punto, por eso los archivos usan `example_com_<fecha>`.
 
 ## IP Geolocation / Recon (opcion 17, `--ip`)
 
@@ -277,7 +279,19 @@ python cazadorrecon.py --image user@example.com --image-type gravatar --no-open
 - Para IPs publicas consulta por HTTPS `https://ipwho.is/<ip>` y, si falla, `https://ipinfo.io/<ip>/json` (sin clave de API), y hace DNS inverso.
 - Muestra pais, region, ciudad, codigo postal, zona horaria, ISP, organizacion, ASN, DNS inverso y coordenadas aproximadas con enlace a OpenStreetMap solo si son validas.
 - Incluye siempre el aviso de que la geolocalizacion por IP es **aproximada** (nivel de proveedor/ciudad, no una direccion exacta) y puede reflejar una VPN o el NAT del operador.
-- Guarda `.txt`, `.json` y PDF en `results/ip/`.
+- Guarda `.txt` y `.json` en `results/ip/` y el PDF en `cazador-resultados/`.
+
+
+## Carpeta de PDFs y pregunta "Quieres PDF?"
+
+- **Todos los PDF** se guardan juntos en la carpeta `cazador-resultados/` dentro de la carpeta de CazadorRecon (se crea sola). Los nombres llevan la herramienta, el objetivo y la fecha, por ejemplo `sherlock_<username>_<fecha>.pdf`, `holehe_<email>_<fecha>.pdf`, `user-scanner_<objetivo>_<fecha>.pdf`, `pivot_<email>_<fecha>.pdf`, `images_<fuente>_<fecha>.pdf`, `whois_<dominio>_<fecha>.pdf`, `exif_<archivo>_<fecha>.pdf`, `harvester_<dominio>_<fecha>.pdf` e `ip_<ip>_<fecha>.pdf`. Si ya existe un archivo con el mismo nombre se agrega `_2`, `_3`, etc.
+- Los demas archivos (`.txt`, `.json`, `.xml`, imagenes descargadas) siguen en `results/<herramienta>/`.
+- Al abrir cualquier opcion del menu, o al usar una opcion por CLI en una terminal, CazadorRecon pregunta `Quieres generar PDF de los resultados? (yes/no):`. Respuestas validas: `yes`, `y`, `si`, `sí`, `s` / `no`, `n`.
+  - **yes:** al terminar crea el PDF en `cazador-resultados/` y lo abre solo con las reglas de siempre (`--no-open`, `CAZADOR_NO_OPEN`, solo si la salida es terminal).
+  - **no:** no crea ningun PDF y muestra los resultados completos en pantalla (y los guarda en `.txt` como siempre).
+- Sin terminal (scripts, tuberias) no pregunta y genera el PDF como antes, salvo que uses `--no-pdf`.
+- `--pdf` genera el PDF sin preguntar; `--no-pdf` no genera PDF ni pregunta. No se pueden usar juntos.
+- Herramientas que antes no tenian PDF (Maigret, WhatsApp, Telegram, TikTok, Web Downloader/HTTrack, Info de Telefono y PhoneInfoga) ahora tambien preguntan y, si respondes yes, crean un PDF con sus resultados en `cazador-resultados/`.
 
 ## Otras herramientas recomendadas
 

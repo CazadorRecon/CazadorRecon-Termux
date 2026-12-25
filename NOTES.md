@@ -223,3 +223,14 @@ Pedido del usuario: agregar WHOIS, ExifTool, theHarvester y geolocalizacion de I
 - **NetHunter rootless:** `whois`, `exiftool` y `mat2` se instalan con `pkg` dentro de Termux o con `apt` dentro de Kali; RDAP funciona aunque el puerto 43 este bloqueado.
 - Archivos nuevos en `results/whois/`, `results/exif/`, `results/harvester/` y `results/ip/` (ignorados por git).
 - Pruebas nuevas: `TestDomainValidationFour`, `TestWhoisModule`, `TestExifModule`, `TestHarvesterModule`, `TestIpModule`, `TestFourModulesCliMenu`; se actualizaron las pruebas que salian con la opcion 14.
+
+## PDFs en cazador-resultados/ y pregunta "Quieres PDF?" (correccion posterior)
+
+Pedido del usuario: todos los PDF en una carpeta `cazador-resultados`, y que cada herramienta pregunte si se quiere PDF.
+
+- **Carpeta unica:** `pdf_results_dir()` devuelve `<carpeta de RESULT_DIR>/../cazador-resultados` (junto a `results/`, respeta `CAZADOR_RESULTS_DIR`) y `pdf_output_path(herramienta, nombre)` crea nombres `<herramienta>_<nombre>_<fecha>.pdf` sin colisiones. Las 11 escrituras de PDF (Sherlock, Holehe, User Scanner, Ignorant, Pivote, Imagen x2, WHOIS, ExifTool, theHarvester, IP) pasan por ahi. Si el nombre ya trae fecha, se quita para no repetirla.
+- **Pregunta:** `ask_want_pdf(want_pdf=None)` pregunta solo si `sys.stdin` es una terminal y no se paso `--pdf`/`--no-pdf`. Sin terminal mantiene el comportamiento anterior (genera PDF) para no romper scripts ni pruebas. EOF o Ctrl+C en la pregunta = no.
+- **Sin PDF propio antes:** Maigret, WhatsApp, Telegram, TikTok, HTTrack, Info de Telefono y PhoneInfoga usan `finish_text_report()` + `write_text_pdf()` (PDF 1.4 de texto, sin dependencias).
+- **Maigret:** ahora se captura su salida para incluirla en el PDF y se imprime en pantalla igual que antes.
+- `.gitignore` incluye `cazador-resultados/`.
+- Pruebas nuevas: `TestPdfCentralFolder`, `TestAskWantPdf`, `TestWantPdfPerTool`.

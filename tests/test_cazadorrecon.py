@@ -20,6 +20,26 @@ sys.path.insert(0, str(REPO_DIR))
 import cazadorrecon as cz  # noqa: E402
 
 
+class _PdfDirProxy:
+    """Apunta siempre a cazador-resultados/ junto al RESULT_DIR activo (los tests lo parchean)."""
+
+    @property
+    def path(self):
+        return Path(cz.RESULT_DIR).parent / "cazador-resultados"
+
+    def glob(self, pattern):
+        return self.path.glob(pattern) if self.path.exists() else iter(())
+
+    def iterdir(self):
+        return self.path.iterdir()
+
+    def exists(self):
+        return self.path.exists()
+
+
+PDFS = _PdfDirProxy()
+
+
 def run_cli(*args, stdin=None):
     env = dict(os.environ)
     env["CAZADOR_RESULTS_DIR"] = os.environ.get("_TEST_RESULTS", tempfile.mkdtemp())
@@ -1822,8 +1842,10 @@ class TestSherlockPdf(BaseCase):
             ok, out = self.capture(cz.username_search, "sherlock", "usuario")
         self.assertTrue(ok)
         self.assertIn("--txt", run.call_args.args[0])
-        pdf = self.results / "sherlock" / "usuario.pdf"
-        self.assertTrue(pdf.is_file())
+        pdfs = sorted(PDFS.glob("sherlock_usuario_*.pdf"))
+        self.assertEqual(len(pdfs), 1)
+        pdf = pdfs[0]
+        self.assertFalse((self.results / "sherlock" / "usuario.pdf").exists())
         self.assertTrue((self.results / "sherlock" / "usuario.txt").is_file())
         data = pdf.read_bytes()
         _pdf_check_structure(self, data)
@@ -1838,7 +1860,7 @@ class TestSherlockPdf(BaseCase):
              mock.patch.object(cz, "open_file_default") as opener:
             ok, out = self.capture(cz.username_search, "sherlock", "usuario")
         self.assertFalse(ok)
-        self.assertFalse((self.results / "sherlock" / "usuario.pdf").exists())
+        self.assertFalse(PDFS.exists() and list(PDFS.glob("*.pdf")))
         self.assertNotIn("Reporte PDF", out)
         opener.assert_not_called()
 
@@ -1848,7 +1870,7 @@ class TestSherlockPdf(BaseCase):
             ok, out = self.capture(cz.username_search, "sherlock", "usuario")
         self.assertTrue(ok)
         self.assertIn("No se encontro el archivo de resultados", out)
-        self.assertFalse(list((self.results / "sherlock").glob("*.pdf")))
+        self.assertFalse(list(PDFS.glob("sherlock_*.pdf")))
 
     def test_maigret_does_not_get_sherlock_pdf_or_txt_flag(self):
         with mock.patch.object(cz, "find_tool", return_value="/usr/bin/maigret"), \
@@ -2253,7 +2275,7 @@ class TestHolehePdf(BaseCase):
             ok, out = self.capture(cz.holehe_lookup, "user@example.com", **kwargs)
         d = self.results / "holehe"
         txts = sorted(d.glob("*.txt")) if d.exists() else []
-        pdfs = sorted(d.glob("*.pdf")) if d.exists() else []
+        pdfs = sorted(PDFS.glob("*.pdf")) if PDFS.exists() else []
         return ok, out, txts, pdfs, opener
 
     def test_run_holehe_writes_txt_and_pdf(self):
@@ -2261,7 +2283,7 @@ class TestHolehePdf(BaseCase):
         self.assertTrue(ok)
         self.assertEqual(len(txts), 1)
         self.assertEqual(len(pdfs), 1)
-        self.assertEqual(pdfs[0].stem, txts[0].stem)
+        self.assertTrue(pdfs[0].stem.startswith(txts[0].stem) or txts[0].stem in pdfs[0].stem, (pdfs[0].stem, txts[0].stem))
         self.assertTrue(txts[0].name.startswith("user@example.com_"))
         self.assertEqual(txts[0].read_text(encoding="utf-8"), HOLEHE_SAMPLE)
         _pdf_check_structure(self, pdfs[0].read_bytes())
@@ -2300,7 +2322,7 @@ class TestHolehePdf(BaseCase):
              mock.patch.object(cz, "open_file_default", return_value="termux-open") as opener:
             os.environ.pop("CAZADOR_NO_OPEN", None)
             ok = cz.holehe_lookup("user@example.com", open_pdf=open_pdf)
-        pdfs = sorted((self.results / "holehe").glob("*.pdf"))
+        pdfs = sorted(PDFS.glob("holehe_*.pdf"))
         return ok, pdfs, opener, buf.getvalue()
 
     def test_auto_open_when_tty(self):
@@ -2333,7 +2355,7 @@ class TestHolehePdf(BaseCase):
              mock.patch.object(cz, "open_file_default") as opener:
             rc, out = self.capture(cz.text_menu)
         self.assertEqual(rc, 0)
-        self.assertEqual(len(list((self.results / "holehe").glob("*.pdf"))), 1)
+        self.assertEqual(len(list(PDFS.glob("holehe_*.pdf"))), 1)
         self.assertIn("[+] PDF guardado en:", out)
         opener.assert_not_called()
 
@@ -2499,7 +2521,7 @@ class TestUserScanner(_NewModulesBase):
              mock.patch.object(cz, "open_file_default", return_value="termux-open") as opener:
             ok, out = self.capture(cz.user_scanner_lookup, target, mode=mode, **kwargs)
         d = self.results / "user_scanner"
-        return ok, out, sorted(d.glob("*.txt")) if d.exists() else [], sorted(d.glob("*.pdf")) if d.exists() else [], calls, opener
+        return ok, out, sorted(d.glob("*.txt")) if d.exists() else [], sorted(PDFS.glob("*.pdf")) if PDFS.exists() else [], calls, opener
 
     def test_lookup_email_writes_txt_pdf(self):
         ok, out, txts, pdfs, calls, opener = self._run()
@@ -2507,7 +2529,7 @@ class TestUserScanner(_NewModulesBase):
         self.assertEqual(len(txts), 1)
         self.assertEqual(len(pdfs), 1)
         self.assertTrue(txts[0].name.startswith("user@example.com_email_"))
-        self.assertEqual(pdfs[0].stem, txts[0].stem)
+        self.assertTrue(pdfs[0].stem.startswith(txts[0].stem) or txts[0].stem in pdfs[0].stem, (pdfs[0].stem, txts[0].stem))
         cmd, kw = calls[0]
         self.assertEqual(cmd[1:3], ["-e", "user@example.com"])
         self.assertIn("--all", cmd)
@@ -2651,7 +2673,7 @@ class TestIgnorant(_NewModulesBase):
              mock.patch.object(cz, "open_file_default", return_value="termux-open") as opener:
             ok, out = self.capture(cz.ignorant_lookup, phone, **kwargs)
         d = self.results / "ignorant"
-        return ok, out, sorted(d.glob("*.txt")) if d.exists() else [], sorted(d.glob("*.pdf")) if d.exists() else [], run, opener
+        return ok, out, sorted(d.glob("*.txt")) if d.exists() else [], sorted(PDFS.glob("*.pdf")) if PDFS.exists() else [], run, opener
 
     @with_phonenumbers
     def test_lookup_mocked(self):
@@ -2816,7 +2838,7 @@ class TestEmailPivot(_NewModulesBase):
         with mock.patch.object(cz, "open_file_default") as opener:
             ok, out = self.capture(cz.email_pivot, email, gravatar_fetcher=lambda e: gravatar, **kwargs)
         d = self.results / "pivot"
-        return ok, out, sorted(d.glob("*.txt")) if d.exists() else [], sorted(d.glob("*.pdf")) if d.exists() else [], opener
+        return ok, out, sorted(d.glob("*.txt")) if d.exists() else [], sorted(PDFS.glob("*.pdf")) if PDFS.exists() else [], opener
 
     def test_pivot_404_saves_reports(self):
         ok, out, txts, pdfs, opener = self._pivot()
@@ -2876,7 +2898,7 @@ class TestEmailPivot(_NewModulesBase):
              mock.patch("builtins.input", side_effect=AssertionError("no debe preguntar")):
             code, out = self.capture(cz.main, ["--pivot", "john.doe@example.com", "--no-open"])
         self.assertEqual(code, 0)
-        self.assertEqual(len(list((self.results / "pivot").glob("*.pdf"))), 1)
+        self.assertEqual(len(list(PDFS.glob("pivot_*.pdf"))), 1)
 
     def test_pivot_cli_bad_email(self):
         p = run_cli("--pivot", "no-es-correo", "--no-open")
@@ -3132,6 +3154,7 @@ class _ImageReconBase(_NewModulesBase):
             meta, out = self.capture(cz.image_recon, source, source_type=source_type, **kw)
         d = self.results / "images"
         files = sorted(p.name for p in d.iterdir()) if d.exists() else []
+        files += sorted(p.name for p in PDFS.iterdir()) if PDFS.exists() else []
         return meta, out, files, opener
 
     def uris(self, pdf):
@@ -3185,7 +3208,7 @@ class TestImageDownloads(_ImageReconBase):
         self.assertIsNone(meta)
         self.assertIn("404", out)
         self.assertNotIn("Traceback", out)
-        self.assertTrue(any(f.startswith("gravatar_sin_imagen_") and f.endswith(".pdf") for f in files), files)
+        self.assertTrue(any(f.startswith("images_gravatar_sin_imagen_") and f.endswith(".pdf") for f in files), files)
         txt = next((self.results / "images").glob("*.txt")).read_text(encoding="utf-8")
         self.assertNotIn("johndoe", txt)
         self.assertIn("https://tineye.com/", txt)
@@ -3205,7 +3228,7 @@ class TestImageDownloads(_ImageReconBase):
         self.assertEqual(meta["public_url"], GH_AVATAR)
         self.assertEqual(meta["dimensions"], (1, 1))
         self.assertTrue(any(f.startswith("github_octocat_") for f in files))
-        pdf = next((self.results / "images").glob("*.pdf"))
+        pdf = next(PDFS.glob("images_*.pdf"))
         data = pdf.read_bytes()
         self.assertTrue(data.startswith(b"%PDF-1.4"))
         uris = self.uris(pdf)
@@ -3284,7 +3307,7 @@ class TestImageDownloads(_ImageReconBase):
         self.assertEqual(meta["public_url"], "")
         self.assertEqual(f.read_bytes(), PNG_1x1)
         self.assertFalse(any(f_.endswith(".png") for f_ in files))
-        self.assertTrue(any(f_.startswith("file_whatsapp_foto_") and f_.endswith(".pdf") for f_ in files), files)
+        self.assertTrue(any(f_.startswith("images_file_whatsapp_foto_") and f_.endswith(".pdf") for f_ in files), files)
         self.assertIn("https://lens.google.com/", out)
         self.assertNotIn("uploadbyurl", out)
         import hashlib
@@ -3364,7 +3387,7 @@ class TestSerpApiImage(_ImageReconBase):
         self.assertEqual([m["kind"] for m in matches], ["exacta", "visual", "visual"])
         self.assertEqual(matches[2]["link"], "")
         self.assertIn("Ejemplo uno", out)
-        pdf = next((self.results / "images").glob("*.pdf"))
+        pdf = next(PDFS.glob("images_*.pdf"))
         self.assertIn("https://example.com/uno", self.uris(pdf))
         self.assertIn("https://example.org/exacta", self.uris(pdf))
         self.assert_no_key(out)
@@ -3483,7 +3506,7 @@ class TestImageMenuCli(_ImageReconBase):
         with self.net(routes), mock.patch.object(cz, "open_file_default") as opener:
             code, out = self.capture(cz.main, ["--image", "octocat", "--image-type", "github", "--no-open"])
         self.assertEqual(code, 0)
-        self.assertEqual(len(list((self.results / "images").glob("github_octocat_*.pdf"))), 1)
+        self.assertEqual(len(list(PDFS.glob("images_github_octocat_*.pdf"))), 1)
         opener.assert_not_called()
 
     def test_cli_image_failure_exit_1(self):
@@ -3678,7 +3701,9 @@ class TestWhoisModule(_FourModulesBase):
         self.assertEqual(rep["domain"], "example.com")
         names = self.files("whois")
         self.assertTrue(any(n.endswith(".txt") for n in names))
-        self.assertTrue(any(n.endswith(".pdf") for n in names))
+        self.assertFalse(any(n.endswith(".pdf") for n in names))
+        self.assertTrue(Path(rep["pdf"]).name.startswith("whois_example.com_"))
+        self.assertEqual(Path(rep["pdf"]).parent, PDFS.path)
         self.assertFalse(any(n.endswith(".json") for n in names))
         pdf = _pdf_bytes(rep["pdf"])
         self.assertTrue(pdf.startswith(b"%PDF-1.4"))
@@ -3923,8 +3948,10 @@ class TestHarvesterModule(_FourModulesBase):
         self.assertNotIn(".", self.calls[3].name)
         self.assertEqual(rep["results"]["emails"], ["user@example.com"])
         names = self.files("harvester")
-        for ext in (".txt", ".json", ".xml", ".pdf"):
+        for ext in (".txt", ".json", ".xml"):
             self.assertTrue(any(n.endswith(ext) for n in names), ext)
+        self.assertFalse(any(n.endswith(".pdf") for n in names))
+        self.assertEqual(Path(rep["pdf"]).parent, PDFS.path)
         pdf = _pdf_bytes(rep["pdf"])
         self.assertTrue(pdf.startswith(b"%PDF-1.4"))
         self.assertIn(b"https://www.example.com", pdf)
@@ -4138,3 +4165,474 @@ class TestFourModulesCliMenu(_FourModulesBase):
         with mock.patch.object(cz, "open_file_default") as op, mock.patch.object(cz, "AUTO_OPEN", False):
             cz._pdf_open_after("/tmp/x.pdf", True)
         op.assert_not_called()
+
+
+
+# ---------------------------------------------------------------------------
+# Todos los PDF en cazador-resultados/
+# ---------------------------------------------------------------------------
+
+class TestPdfCentralFolder(_FourModulesBase):
+    def pdfs(self):
+        return sorted(PDFS.glob("*.pdf")) if PDFS.exists() else []
+
+    def assert_only_central(self, prefix):
+        pdfs = self.pdfs()
+        self.assertTrue(pdfs, "no se genero ningun PDF")
+        self.assertTrue(any(p.name.startswith(prefix + "_") for p in pdfs), [p.name for p in pdfs])
+        for p in pdfs:
+            self.assertEqual(p.parent, self.results.parent / "cazador-resultados")
+        leaked = list(self.results.rglob("*.pdf")) if self.results.exists() else []
+        self.assertEqual(leaked, [], "hay PDF dentro de results/")
+
+    def test_helper_names_and_collisions(self):
+        a = cz.pdf_output_path("whois", "example.com")
+        a.write_bytes(b"x")
+        b = cz.pdf_output_path("whois", "example.com")
+        self.assertNotEqual(a, b)
+        self.assertEqual(a.parent, self.results.parent / "cazador-resultados")
+        self.assertTrue(a.name.startswith("whois_example.com_"))
+        weird = cz.pdf_output_path("ip", "../../etc/passwd")
+        self.assertEqual(weird.parent, a.parent)
+        self.assertNotIn("..", weird.name)
+
+    def test_default_dir_is_repo_cazador_resultados(self):
+        self.assertEqual(cz.PDF_DIR_NAME, "cazador-resultados")
+        with mock.patch.object(cz, "RESULT_DIR", cz.SCRIPT_DIR / "results"):
+            self.assertEqual(cz.pdf_results_dir(), cz.SCRIPT_DIR / "cazador-resultados")
+
+    def test_sherlock(self):
+        content = "https://a.example/usuario\nTotal Websites Username Detected On : 1\n"
+        d = self.results / "sherlock"
+        d.mkdir(parents=True)
+        (d / "usuario.txt").write_text(content, encoding="utf-8")
+        with mock.patch.object(cz, "open_file_default"):
+            pdf = cz.export_sherlock_pdf("usuario", d)
+        self.assertEqual(Path(pdf).parent, PDFS.path)
+        self.assert_only_central("sherlock")
+
+    def test_sherlock_auto_open_uses_central_path(self):
+        d = self.results / "sherlock"
+        d.mkdir(parents=True)
+        (d / "usuario.txt").write_text("https://a.example/usuario\n", encoding="utf-8")
+        stdout = mock.Mock()
+        stdout.isatty.return_value = True
+        with mock.patch.object(cz.sys, "stdout", stdout), mock.patch.dict(os.environ, {"CAZADOR_NO_OPEN": ""}), \
+             mock.patch.object(cz, "AUTO_OPEN", True), \
+             mock.patch.object(cz, "open_file_default", return_value="termux-open") as opener:
+            pdf = cz.export_sherlock_pdf("usuario", d)
+        opener.assert_called_once_with(pdf)
+        self.assertEqual(Path(pdf).parent, PDFS.path)
+        for env, auto in (({"CAZADOR_NO_OPEN": "1"}, True), ({"CAZADOR_NO_OPEN": ""}, False)):
+            with mock.patch.object(cz.sys, "stdout", stdout), mock.patch.dict(os.environ, env), \
+                 mock.patch.object(cz, "AUTO_OPEN", auto), \
+                 mock.patch.object(cz, "open_file_default") as opener2:
+                cz.export_sherlock_pdf("usuario", d)
+            opener2.assert_not_called()
+        stdout.isatty.return_value = False
+        with mock.patch.object(cz.sys, "stdout", stdout), mock.patch.dict(os.environ, {"CAZADOR_NO_OPEN": ""}), \
+             mock.patch.object(cz, "AUTO_OPEN", True), \
+             mock.patch.object(cz, "open_file_default") as opener3:
+            cz.export_sherlock_pdf("usuario", d)
+        opener3.assert_not_called()
+
+    def test_holehe(self):
+        completed = subprocess.CompletedProcess([], 0, stdout="[+] twitter.com\n", stderr="")
+        with mock.patch.object(cz, "find_tool", return_value="/usr/bin/holehe"), \
+             mock.patch.object(cz.subprocess, "run", return_value=completed), \
+             mock.patch.object(cz, "open_file_default"):
+            cz.holehe_lookup("user@example.com")
+        self.assert_only_central("holehe")
+        self.assertTrue(list((self.results / "holehe").glob("*.txt")))
+
+    def test_user_scanner_email_and_username(self):
+        for target, mode in (("user@example.com", "email"), ("octocat", "username")):
+            with self.subTest(mode=mode):
+                cp = subprocess.CompletedProcess([], 0, stdout="salida\n", stderr="")
+                with mock.patch.object(cz, "find_tool", return_value="/x/user-scanner"), \
+                     mock.patch.object(cz, "ensure_tool", return_value="/x/user-scanner"), \
+                     mock.patch.object(cz.subprocess, "run", return_value=cp), \
+                     mock.patch.object(cz, "open_file_default"):
+                    self.capture(cz.user_scanner_lookup, target, mode=mode)
+                self.assert_only_central("user-scanner")
+
+    def test_ignorant(self):
+        cp = subprocess.CompletedProcess([], 0, stdout=IGNORANT_SAMPLE, stderr="")
+        with mock.patch.object(cz, "find_tool", return_value="/x/ignorant"), \
+             mock.patch.object(cz, "ensure_tool", return_value="/x/ignorant"), \
+             mock.patch.object(cz.subprocess, "run", return_value=cp), \
+             mock.patch.object(cz, "split_phone_for_ignorant", return_value=("+12025550123", "1", "2025550123")), \
+             mock.patch.object(cz, "open_file_default"):
+            self.capture(cz.ignorant_lookup, "+12025550123")
+        self.assert_only_central("ignorant")
+
+    def test_pivot(self):
+        with mock.patch.object(cz, "open_file_default"):
+            cz.email_pivot("user@example.com", gravatar_fetcher=lambda e: GRAVATAR_404)
+        self.assert_only_central("pivot")
+
+    def test_images_and_missing(self):
+        f = Path(self._tmp.name) / "foto.png"
+        f.write_bytes(PNG_1x1)
+        with mock.patch.object(cz, "open_file_default"):
+            cz.image_recon(str(f), source_type="file")
+        self.assert_only_central("images")
+        with mock.patch.object(cz, "open_file_default"):
+            cz._image_missing_report("gravatar", "nadie@example.com", "No encontrada (HTTP 404).", False)
+        self.assertTrue(any("sin_imagen" in p.name for p in self.pdfs()))
+        self.assert_only_central("images")
+
+    def test_whois(self):
+        proc = mock.Mock(returncode=0, stdout=WHOIS_TEXT.encode(), stderr=b"")
+        with mock.patch.object(cz, "ensure_system_tool", return_value="/usr/bin/whois"), \
+             mock.patch.object(cz.subprocess, "run", return_value=proc):
+            rep = cz.whois_lookup("example.com", resolver=lambda d: [])
+        self.assertTrue(Path(rep["pdf"]).name.startswith("whois_example.com_"))
+        self.assert_only_central("whois")
+
+    def test_exif(self):
+        img = Path(self._tmp.name) / "foto.jpg"
+        img.write_bytes(JPEG_MIN)
+        with mock.patch.object(cz, "ensure_system_tool", return_value="/usr/bin/exiftool"), \
+             mock.patch.object(cz, "run_exiftool", return_value=(dict(EXIF_META), None)):
+            rep = cz.exif_lookup(str(img))
+        self.assertTrue(Path(rep["pdf"]).name.startswith("exif_foto.jpg_"))
+        self.assert_only_central("exif")
+
+    def test_harvester(self):
+        def runner(binary, domain, sources, base, timeout=None):
+            Path(str(base) + ".json").write_text(json.dumps(HARVESTER_JSON))
+            return HARVESTER_TEXT, 0, None
+        with mock.patch.object(cz, "ensure_system_tool", return_value="/usr/bin/theHarvester"):
+            rep = cz.harvester_lookup("example.com", runner=runner)
+        self.assertTrue(Path(rep["pdf"]).name.startswith("harvester_example_com_"))
+        self.assert_only_central("harvester")
+
+    def test_ip(self):
+        rep = cz.ip_lookup("8.8.8.8", fetcher=lambda u: IPWHOIS_OK, rdns=lambda i: None)
+        self.assertTrue(Path(rep["pdf"]).name.startswith("ip_8.8.8.8_"))
+        self.assert_only_central("ip")
+
+    def test_new_modules_auto_open_central_path(self):
+        stdout = mock.Mock()
+        stdout.isatty.return_value = True
+        with mock.patch.object(cz.sys, "stdout", stdout), mock.patch.dict(os.environ, {"CAZADOR_NO_OPEN": ""}), \
+             mock.patch.object(cz, "AUTO_OPEN", True), \
+             mock.patch.object(cz, "open_file_default", return_value="termux-open") as opener:
+            rep = cz.ip_lookup("8.8.8.8", fetcher=lambda u: IPWHOIS_OK, rdns=lambda i: None)
+        opener.assert_called_once_with(Path(rep["pdf"]))
+        self.assertEqual(Path(rep["pdf"]).parent, PDFS.path)
+        with mock.patch.object(cz.sys, "stdout", stdout), mock.patch.dict(os.environ, {"CAZADOR_NO_OPEN": "1"}), \
+             mock.patch.object(cz, "AUTO_OPEN", True), \
+             mock.patch.object(cz, "open_file_default") as opener2:
+            cz.ip_lookup("8.8.8.8", fetcher=lambda u: IPWHOIS_OK, rdns=lambda i: None)
+        opener2.assert_not_called()
+
+    def test_gitignore_covers_pdf_dir(self):
+        lines = (REPO_DIR / ".gitignore").read_text().splitlines()
+        self.assertIn("cazador-resultados/", lines)
+        self.assertIn("results/", lines)
+
+
+
+# ---------------------------------------------------------------------------
+# Pregunta "Quieres PDF?" y --pdf / --no-pdf
+# ---------------------------------------------------------------------------
+
+class _FakeStdin(io.StringIO):
+    def __init__(self, text="", tty=True):
+        super().__init__(text)
+        self._tty = tty
+
+    def isatty(self):
+        return self._tty
+
+
+class TestAskWantPdf(_FourModulesBase):
+    def setUp(self):
+        super().setUp()
+        self._saved_choice = cz.PDF_CHOICE
+        cz.PDF_CHOICE = None
+
+    def tearDown(self):
+        cz.PDF_CHOICE = self._saved_choice
+        super().tearDown()
+
+    def ask(self, answers, tty=True):
+        answers = iter(answers)
+        prompts = []
+
+        def fake_input(prompt=""):
+            prompts.append(prompt)
+            try:
+                a = next(answers)
+            except StopIteration:
+                raise EOFError
+            if isinstance(a, BaseException):
+                raise a
+            return a
+        with mock.patch.object(cz.sys, "stdin", _FakeStdin(tty=tty)), \
+             mock.patch("builtins.input", side_effect=fake_input):
+            result, _ = self.capture(cz.ask_want_pdf)
+        return result, prompts
+
+    def test_yes_variants(self):
+        for a in ("yes", "Y", " si ", "SI", "s\u00ed", "S", "Yes"):
+            with self.subTest(a=a):
+                self.assertIs(self.ask([a])[0], True)
+
+    def test_no_variants(self):
+        for a in ("no", "N", " No ", "n"):
+            with self.subTest(a=a):
+                self.assertIs(self.ask([a])[0], False)
+
+    def test_prompt_text(self):
+        _, prompts = self.ask(["yes"])
+        self.assertEqual(prompts[0], "Quieres generar PDF de los resultados? (yes/no): ")
+
+    def test_invalid_then_valid(self):
+        result, prompts = self.ask(["quizas", "", "si"])
+        self.assertIs(result, True)
+        self.assertEqual(len(prompts), 3)
+
+    def test_invalid_three_times_defaults_false(self):
+        result, prompts = self.ask(["a", "b", "c", "yes"])
+        self.assertIs(result, False)
+        self.assertEqual(len(prompts), 3)
+
+    def test_eof_and_keyboard_interrupt(self):
+        self.assertIs(self.ask([EOFError()])[0], False)
+        self.assertIs(self.ask([KeyboardInterrupt()])[0], False)
+
+    def test_non_tty_keeps_pdf_without_prompt(self):
+        result, prompts = self.ask(["no"], tty=False)
+        self.assertIs(result, True)
+        self.assertEqual(prompts, [])
+
+    def test_explicit_and_flags(self):
+        self.assertIs(cz.ask_want_pdf(False), False)
+        self.assertIs(cz.ask_want_pdf(True), True)
+        cz.PDF_CHOICE = False
+        self.assertIs(self.ask(["yes"])[0], False)
+        cz.PDF_CHOICE = True
+        self.assertIs(self.ask(["no"])[0], True)
+
+    def test_cli_flags_mutually_exclusive(self):
+        p = cz.build_parser()
+        self.assertIsNone(p.parse_args([]).pdf)
+        self.assertIs(p.parse_args(["--pdf"]).pdf, True)
+        self.assertIs(p.parse_args(["--no-pdf"]).pdf, False)
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr", io.StringIO()):
+            p.parse_args(["--pdf", "--no-pdf"])
+        h = run_cli("--help")
+        self.assertIn("--pdf", h.stdout)
+        self.assertIn("--no-pdf", h.stdout)
+
+
+class TestWantPdfPerTool(_FourModulesBase):
+    def setUp(self):
+        super().setUp()
+        self._saved_choice = cz.PDF_CHOICE
+        cz.PDF_CHOICE = None
+
+    def tearDown(self):
+        cz.PDF_CHOICE = self._saved_choice
+        super().tearDown()
+
+    def central(self):
+        return sorted(PDFS.glob("*.pdf")) if PDFS.exists() else []
+
+    def check(self, want, prefix, out=""):
+        leaked = list(self.results.rglob("*.pdf")) if self.results.exists() else []
+        self.assertEqual(leaked, [])
+        pdfs = self.central()
+        if want:
+            self.assertTrue(any(p.name.startswith(prefix + "_") for p in pdfs), [p.name for p in pdfs])
+            for p in pdfs:
+                self.assertTrue(p.read_bytes().startswith(b"%PDF-1.4"))
+        else:
+            self.assertEqual(pdfs, [])
+            self.assertIn("PDF omitido", out)
+
+    def run_sherlock(self, want):
+        content = "https://a.example/usuario\nhttps://b.example/usuario\nTotal Websites Username Detected On : 2\n"
+
+        def fake(cmd, **kw):
+            d = self.results / "sherlock"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "usuario.txt").write_text(content, encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        with mock.patch.object(cz, "find_tool", return_value="/usr/bin/sherlock"), \
+             mock.patch.object(cz, "ensure_tool", return_value="/usr/bin/sherlock"), \
+             mock.patch.object(cz.subprocess, "run", side_effect=fake):
+            _, out = self.capture(cz.username_search, "sherlock", "usuario", want_pdf=want)
+        return out
+
+    def run_maigret(self, want):
+        cp = subprocess.CompletedProcess([], 0, stdout="[+] GitHub: https://github.com/usuario\n", stderr="")
+        with mock.patch.object(cz, "ensure_tool", return_value="/usr/bin/maigret"), \
+             mock.patch.object(cz.subprocess, "run", return_value=cp):
+            _, out = self.capture(cz.username_search, "maigret", "usuario", want_pdf=want)
+        self.assertIn("https://github.com/usuario", out)
+        return out
+
+    def run_holehe(self, want):
+        cp = subprocess.CompletedProcess([], 0, stdout="[+] twitter.com\n[+] spotify.com\n", stderr="")
+        with mock.patch.object(cz, "find_tool", return_value="/usr/bin/holehe"), \
+             mock.patch.object(cz, "ensure_tool", return_value="/usr/bin/holehe"), \
+             mock.patch.object(cz.subprocess, "run", return_value=cp):
+            _, out = self.capture(cz.holehe_lookup, "user@example.com", want_pdf=want)
+        self.assertIn("twitter.com", out)
+        return out
+
+    def run_user_scanner(self, want, mode="email"):
+        cp = subprocess.CompletedProcess([], 0, stdout="[+] github.com\n", stderr="")
+        target = "user@example.com" if mode == "email" else "octocat"
+        with mock.patch.object(cz, "find_tool", return_value="/x/user-scanner"), \
+             mock.patch.object(cz, "ensure_tool", return_value="/x/user-scanner"), \
+             mock.patch.object(cz.subprocess, "run", return_value=cp):
+            _, out = self.capture(cz.user_scanner_lookup, target, mode=mode, want_pdf=want)
+        return out
+
+    def run_ignorant(self, want):
+        cp = subprocess.CompletedProcess([], 0, stdout=IGNORANT_SAMPLE, stderr="")
+        with mock.patch.object(cz, "ensure_tool", return_value="/x/ignorant"), \
+             mock.patch.object(cz.subprocess, "run", return_value=cp), \
+             mock.patch.object(cz, "split_phone_for_ignorant", return_value=("+12025550123", "1", "2025550123")):
+            _, out = self.capture(cz.ignorant_lookup, "+12025550123", want_pdf=want)
+        self.assertIn("instagram.com", out)
+        return out
+
+    def run_pivot(self, want):
+        _, out = self.capture(cz.email_pivot, "user@example.com", gravatar_fetcher=lambda e: GRAVATAR_404,
+                              want_pdf=want)
+        return out
+
+    def run_image(self, want):
+        f = Path(self._tmp.name) / "foto.png"
+        f.write_bytes(PNG_1x1)
+        _, out = self.capture(cz.image_recon, str(f), source_type="file", want_pdf=want)
+        self.assertIn("SHA-256", out)
+        return out
+
+    def run_whois(self, want):
+        proc = mock.Mock(returncode=0, stdout=WHOIS_TEXT.encode(), stderr=b"")
+        with mock.patch.object(cz, "ensure_system_tool", return_value="/usr/bin/whois"), \
+             mock.patch.object(cz.subprocess, "run", return_value=proc):
+            _, out = self.capture(cz.whois_lookup, "example.com", resolver=lambda d: [], want_pdf=want)
+        self.assertIn("Example Registrar Inc", out)
+        if not want:
+            self.assertIn("Salida WHOIS completa", out)
+        return out
+
+    def run_exif(self, want):
+        img = Path(self._tmp.name) / "foto.jpg"
+        img.write_bytes(JPEG_MIN)
+        with mock.patch.object(cz, "ensure_system_tool", return_value="/usr/bin/exiftool"), \
+             mock.patch.object(cz, "run_exiftool", return_value=(dict(EXIF_META), None)):
+            _, out = self.capture(cz.exif_lookup, str(img), want_pdf=want)
+        if not want:
+            self.assertIn("Todos los metadatos", out)
+        return out
+
+    def run_harvester(self, want):
+        def runner(binary, domain, sources, base, timeout=None):
+            Path(str(base) + ".json").write_text(json.dumps(HARVESTER_JSON))
+            return HARVESTER_TEXT, 0, None
+        with mock.patch.object(cz, "ensure_system_tool", return_value="/usr/bin/theHarvester"):
+            _, out = self.capture(cz.harvester_lookup, "example.com", runner=runner, want_pdf=want)
+        self.assertIn("user@example.com", out)
+        return out
+
+    def run_ip(self, want):
+        _, out = self.capture(cz.ip_lookup, "8.8.8.8", fetcher=lambda u: IPWHOIS_OK, rdns=lambda i: None,
+                              want_pdf=want)
+        self.assertIn("San Jose", out)
+        return out
+
+    def run_tiktok(self, want):
+        _, out = self.capture(cz.tiktok_osint, "usuario", want_pdf=want)
+        self.assertIn("tiktok.com/@usuario", out)
+        return out
+
+    def run_telegram(self, want):
+        with mock.patch.object(cz, "_http_get", return_value=(200, TG_HTML_PHOTO)):
+            _, out = self.capture(cz.run_telegram, "telegram", want_pdf=want)
+        return out
+
+    def run_whatsapp(self, want):
+        if PHONENUMBERS is None:
+            self.skipTest(NO_PHONENUMBERS)
+        with mock.patch.object(cz, "ensure_python_package", return_value=PHONENUMBERS):
+            info = cz.phone_lookup("+12025550123", save=False)
+        with mock.patch.object(cz, "phone_lookup", return_value=info), \
+             mock.patch.object(cz, "_whatsapp_public_check", return_value={"status": 200, "titulo": "WhatsApp", "error": None}):
+            _, out = self.capture(cz.run_whatsapp, "+12025550123", want_pdf=want)
+        return out
+
+    def run_phone(self, want):
+        if PHONENUMBERS is None:
+            self.skipTest(NO_PHONENUMBERS)
+        with mock.patch.object(cz, "ensure_python_package", return_value=PHONENUMBERS):
+            _, out = self.capture(cz.phone_lookup, "+12025550123", want_pdf=want)
+        return out
+
+    def run_phoneinfoga(self, want):
+        cp = subprocess.CompletedProcess([], 0, stdout="[+] local\n", stderr="")
+        with mock.patch.object(cz, "ensure_tool", return_value="/x/phoneinfoga"), \
+             mock.patch.object(cz.subprocess, "run", return_value=cp):
+            _, out = self.capture(cz.run_phoneinfoga, "+12025550123", want_pdf=want)
+        return out
+
+    def run_httrack(self, want):
+        def fake(name, args, cwd=None):
+            d = Path(args[args.index("-O") + 1])
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "index.html").write_text("<html></html>")
+            return 0
+        with mock.patch.object(cz, "run_external", side_effect=fake):
+            _, out = self.capture(cz.web_downloader, "https://example.com", "sitio", want_pdf=want)
+        self.assertIn("index.html", out)
+        return out
+
+    def test_every_tool_yes_and_no(self):
+        tools = [
+            ("sherlock", self.run_sherlock), ("maigret", self.run_maigret), ("holehe", self.run_holehe),
+            ("user-scanner", lambda w: self.run_user_scanner(w, "email")),
+            ("user-scanner", lambda w: self.run_user_scanner(w, "username")),
+            ("ignorant", self.run_ignorant), ("pivot", self.run_pivot), ("images", self.run_image),
+            ("whois", self.run_whois), ("exif", self.run_exif), ("harvester", self.run_harvester),
+            ("ip", self.run_ip), ("tiktok", self.run_tiktok), ("telegram", self.run_telegram),
+            ("whatsapp", self.run_whatsapp), ("phone", self.run_phone), ("phoneinfoga", self.run_phoneinfoga),
+            ("httrack", self.run_httrack),
+        ]
+        for prefix, fn in tools:
+            for want in (True, False):
+                with self.subTest(tool=prefix, want=want):
+                    for p in self.central():
+                        p.unlink()
+                    try:
+                        out = fn(want)
+                    except unittest.SkipTest:
+                        continue
+                    self.check(want, prefix, out)
+
+    def test_interactive_menu_prompt_no_creates_no_pdf(self):
+        with mock.patch.object(cz.sys, "stdin", _FakeStdin(tty=True)), \
+             mock.patch("builtins.input", side_effect=["17", "8.8.8.8", "no", "18"]), \
+             mock.patch.object(cz, "ip_lookup", wraps=cz.ip_lookup), \
+             mock.patch.object(cz, "resolve_host_ips", return_value=[]), \
+             mock.patch.object(cz, "geolocate_ip", return_value=(cz.parse_ipwhois(IPWHOIS_OK), [])), \
+             mock.patch.object(cz, "reverse_dns", return_value=None):
+            code, out = self.capture(cz.main, ["--no-anim"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.central(), [])
+        self.assertIn("PDF omitido", out)
+
+    def test_cli_no_pdf_flag(self):
+        cz.PDF_CHOICE = False
+        self.capture(cz.ip_lookup, "8.8.8.8", fetcher=lambda u: IPWHOIS_OK, rdns=lambda i: None)
+        self.assertEqual(self.central(), [])
+        cz.PDF_CHOICE = True
+        self.capture(cz.ip_lookup, "8.8.8.8", fetcher=lambda u: IPWHOIS_OK, rdns=lambda i: None)
+        self.assertEqual(len(self.central()), 1)
