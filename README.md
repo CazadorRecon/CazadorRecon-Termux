@@ -18,6 +18,18 @@
 
 *Opcion 17 (IP Geolocation / Recon) con la IP publica de ejemplo 8.8.8.8: pais, region, ciudad aproximada, ISP/ASN y enlace al mapa.*
 
+## Aviso legal y uso responsable / Legal Disclaimer
+
+**Español:**
+CazadorRecon fue creado únicamente con fines educativos, de aprendizaje, investigación legítima de seguridad y OSINT usando información pública. **No está diseñado ni autorizado** para hackear, acceder sin permiso a cuentas o sistemas, acosar, hacer doxxing, cometer fraude ni dañar dispositivos o servicios.
+
+Al descargar, ejecutar o modificar esta herramienta, aceptas que **eres el único responsable** de cumplir con las leyes locales, estatales, nacionales e internacionales aplicables, así como con los términos de servicio de cualquier plataforma externa. El creador y los colaboradores **no asumen ninguna responsabilidad** por el uso indebido, daños o consecuencias legales derivadas del uso que terceros le den al software. Este proyecto se distribuye "tal cual" bajo la licencia [GNU GPLv3](LICENSE) (ver Secciones 15–17).
+
+**English:**
+CazadorRecon is created strictly for educational purposes, learning, authorized security research, and legitimate OSINT using publicly available information. It is **not intended or authorized** for hacking, unauthorized access, harassment, doxxing, fraud, or damaging any device or service.
+
+By downloading, running, or modifying this tool, you agree that **you are solely responsible** for complying with all applicable local, state, federal, and international laws and the terms of service of any external platform. The creator and contributors **assume no responsibility or liability** for misuse, damages, or legal consequences resulting from how others use this software. This project is provided "as is" under the [GNU GPLv3](LICENSE) license (see Sections 15–17).
+
 ## Instalación
 
 ### Termux (Android)
